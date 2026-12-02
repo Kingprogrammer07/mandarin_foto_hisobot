@@ -1,4 +1,4 @@
-"""Monthly Excel exports: per-cargo totals summed over every report of a month.
+"""Monthly and yearly Excel exports: per-cargo totals summed over every report.
 
 For each cargo two numbers are summed, exactly as they appear in the per-report
 "Umumiy hisobot" sheet (`excel_export.build_umumiy_excel`):
@@ -36,6 +36,7 @@ NON_DISTRIBUTED = frozenset({"izi", "triton"})
 NON_CARGO_KEYS = frozenset({"karobka", "top", "bizda", "_h3"})
 
 _MONTH_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
+_YEAR_RE = re.compile(r"[0-9]{4}")
 _NUMBER_FORMAT = "0.00"
 _FONT = "Calibri"
 
@@ -43,8 +44,8 @@ _FONT = "Calibri"
 Totals = dict[str, tuple[float, float]]
 
 
-class InvalidMonth(ValueError):
-    """The month is not a `YYYY-MM` string."""
+class InvalidPeriod(ValueError):
+    """The period is neither `YYYY-MM` nor `YYYY`."""
 
 
 class NoReports(Exception):
@@ -197,10 +198,17 @@ def _to_bytes(wb: Workbook) -> bytes:
     return out.getvalue()
 
 
-async def build_month_excel(month: str) -> tuple[bytes, str]:
+async def build_period_excel(period: str) -> tuple[bytes, str]:
+    """`YYYY-MM` — one month, `YYYY` — every month of that year."""
+    if _MONTH_RE.fullmatch(period):
+        return await _build_month_excel(period)
+    if _YEAR_RE.fullmatch(period):
+        return await _build_year_excel(period)
+    raise InvalidPeriod(period)
+
+
+async def _build_month_excel(month: str) -> tuple[bytes, str]:
     """One month: a row per cargo with its two totals."""
-    if not _MONTH_RE.fullmatch(month):
-        raise InvalidMonth(month)
     report_ids = (await _reports_by_month()).get(month)
     if not report_ids:
         raise NoReports(month)
@@ -215,18 +223,18 @@ async def build_month_excel(month: str) -> tuple[bytes, str]:
     return _to_bytes(wb), f"{label} OYLIK HISOBOT.xlsx"
 
 
-async def build_all_months_excel() -> tuple[bytes, str]:
-    """Every month side by side on one sheet, plus the grand total columns."""
-    groups = await _reports_by_month()
+async def _build_year_excel(year: str) -> tuple[bytes, str]:
+    """The year's months side by side on one sheet, plus the grand total columns."""
+    groups = {key: ids for key, ids in (await _reports_by_month()).items() if key.startswith(f"{year}-")}
     if not groups:
-        raise NoReports("all")
+        raise NoReports(year)
 
     months = [await _sum_reports(ids) for ids in groups.values()]
     labels = [f"{month_label(key)} ({len(ids)} ta reys)" for key, ids in groups.items()]
     count = sum(len(ids) for ids in groups.values())
     wb = Workbook()
     ws = wb.active
-    ws.title = "Barcha oylar"
-    first_row = _write_header(ws, f"Barcha oylar — {count} ta reys", [*labels, "JAMI"])
+    ws.title = f"{year}-yil"
+    first_row = _write_header(ws, f"{year}-yil — {count} ta reys", [*labels, "JAMI"])
     _write_body(ws, first_row, _cargo_rows(months), months, grand_total=True)
-    return _to_bytes(wb), "BARCHA OYLAR HISOBOTI.xlsx"
+    return _to_bytes(wb), f"{year} YILLIK HISOBOT.xlsx"

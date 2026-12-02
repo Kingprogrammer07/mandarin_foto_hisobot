@@ -65,6 +65,17 @@ class ActivityNotFound(Exception):
     pass
 
 
+class NeededBoxNotFound(Exception):
+    pass
+
+
+class NeededBoxLimit(Exception):
+    pass
+
+
+MAX_NEEDED_BOXES = 500  # per report
+
+
 OBSHIY_ACTIONS = {"top", "topchiqgan", "bizda", "chiqgan"}
 
 
@@ -253,6 +264,14 @@ async def init() -> None:
             """CREATE TABLE IF NOT EXISTS app_settings(
                  key   TEXT PRIMARY KEY,
                  value TEXT NOT NULL)"""
+        )
+        await c.execute(
+            """CREATE TABLE IF NOT EXISTS needed_boxes(
+                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                 report_id  INTEGER NOT NULL,
+                 code       TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 UNIQUE(report_id, code))"""
         )
 
         fin = "({c} IS NOT NULL AND {c} > -1e308 AND {c} < 1e308)"
@@ -514,6 +533,7 @@ async def _prune(c: aiosqlite.Connection) -> None:
             _rmtree_photos(entry_id)
     await c.execute(f"DELETE FROM activity WHERE report_id IN ({placeholders})", old_ids)
     await c.execute(f"DELETE FROM inventory WHERE report_id IN ({placeholders})", old_ids)
+    await c.execute(f"DELETE FROM needed_boxes WHERE report_id IN ({placeholders})", old_ids)
     await c.execute(f"DELETE FROM reports WHERE id IN ({placeholders})", old_ids)
 
 
@@ -610,6 +630,64 @@ async def set_report_special_name(report_id: int, special_name: str | None) -> d
             raise ReportNotFound(f"report {report_id} not found")
         await c.execute("UPDATE reports SET special_name = ? WHERE id = ?", (val, report_id))
         return {"id": report_id, "special_name": val}
+
+
+# --------------------------------------------------------------------------
+# Needed boxes (optional per-report watch list of karobka codes)
+# --------------------------------------------------------------------------
+def normalize_box_code(code: str) -> str:
+    """Comparison form of a karobka code; `boxKey` in app.js must match it."""
+    return " ".join(str(code or "").split()).upper()
+
+
+async def list_needed_boxes(report_id: int) -> list[dict]:
+    async with _db() as c:
+        async with c.execute(
+            "SELECT id, code FROM needed_boxes WHERE report_id = ? ORDER BY id", (report_id,)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+async def add_needed_boxes(report_id: int, codes: list[str]) -> int:
+    """Add codes, skipping empty and already listed ones. Returns how many were added."""
+    now = int(time.time())
+    clean = list(dict.fromkeys(filter(None, map(normalize_box_code, codes))))
+    async with _db() as c:
+        added = 0
+        for code in clean:
+            cur = await c.execute(
+                "INSERT OR IGNORE INTO needed_boxes(report_id, code, created_at) VALUES(?, ?, ?)",
+                (report_id, code, now),
+            )
+            added += cur.rowcount
+        async with c.execute("SELECT COUNT(*) AS n FROM needed_boxes WHERE report_id = ?", (report_id,)) as cur:
+            total = (await cur.fetchone())["n"]
+        if total > MAX_NEEDED_BOXES:
+            raise NeededBoxLimit()  # leaves the block before commit, so nothing is stored
+        return added
+
+
+async def rename_needed_box(report_id: int, box_id: int, code: str) -> None:
+    code = normalize_box_code(code)
+    async with _db() as c:
+        async with c.execute(
+            "SELECT 1 FROM needed_boxes WHERE report_id = ? AND code = ? AND id != ?",
+            (report_id, code, box_id),
+        ) as cur:
+            if await cur.fetchone():
+                raise DuplicateName(code)
+        cur = await c.execute(
+            "UPDATE needed_boxes SET code = ? WHERE id = ? AND report_id = ?", (code, box_id, report_id)
+        )
+        if not cur.rowcount:
+            raise NeededBoxNotFound(box_id)
+
+
+async def delete_needed_box(report_id: int, box_id: int) -> None:
+    async with _db() as c:
+        cur = await c.execute("DELETE FROM needed_boxes WHERE id = ? AND report_id = ?", (box_id, report_id))
+        if not cur.rowcount:
+            raise NeededBoxNotFound(box_id)
 
 
 async def list_types() -> dict:

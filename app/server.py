@@ -33,7 +33,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import config, db, excel_export, images, monthly_export, outbox, passkeys, queue, storage
+from . import archive_years, config, db, excel_export, images, monthly_export, outbox, passkeys, queue, storage
 from .security import (
     InitDataError,
     authenticate_admin,
@@ -410,7 +410,13 @@ def _entry_action(kind: str) -> str:
 async def api_reports_list(request: Request):
     _auth_or_403(request, state_changing=False)
     last_channel = await db.get_setting("last_filter_channel", "")
-    return {"reports": await db.list_reports(), "max": db.MAX_REPORTS, "last_filter_channel": last_channel}
+    reports = await db.list_reports()
+    return {
+        "reports": reports,
+        "max": db.MAX_REPORTS,
+        "last_filter_channel": last_channel,
+        "closed_years": await archive_years.closed_years(reports),
+    }
 
 
 @app.post("/api/reports")
@@ -434,6 +440,31 @@ async def api_reports_create(request: Request):
     except db.MaxReportsReached:
         raise HTTPException(status_code=409, detail=f"maksimal {db.MAX_REPORTS} ta hisobot saqlanadi")
     return JSONResponse({"ok": True, "report": rep})
+
+
+@app.post("/api/archive/years/{year}")
+async def api_archive_year(request: Request, year: int):
+    """Close a year (its months move into one folder) or reopen it."""
+    if not _rate_ok(f"archive_year:{_client_ip(request)}", limit=30, window=60):
+        raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid json")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="invalid json")
+    identity = _auth_or_403(request, str(body.get("init_data", "")))
+    closed = body.get("closed")
+    if not isinstance(closed, bool):
+        raise HTTPException(status_code=400, detail="closed noto'g'ri")
+    try:
+        await archive_years.set_closed(year, closed)
+    except archive_years.YearNotFound:
+        raise HTTPException(status_code=404, detail="Bu yilda reyslar topilmadi")
+    except archive_years.YearIsOver:
+        raise HTTPException(status_code=409, detail="Tugagan yilni qayta ochib bo'lmaydi")
+    log.info("archive year %s closed=%s by %s", year, closed, identity)
+    return {"ok": True, "closed_years": await archive_years.closed_years(await db.list_reports())}
 
 
 @app.delete("/api/reports/{report_id}")
@@ -541,6 +572,85 @@ async def api_adjust_kg(request: Request, report_id: int):
 
     log.info("kg_fix by %s [r%s]: %s %+f kg note=%s", identity, rid, tovar_turi, weight_delta, note)
     return JSONResponse({"ok": True, "entry_id": res["entry_id"], "balances": res["balances"]})
+
+
+# ---------------------------------------------------------------------------
+# Kerakli karobkalar — optional per-report list of karobka codes to watch for
+# ---------------------------------------------------------------------------
+MAX_BOX_CODE = 40
+
+
+def _box_code(value) -> str:
+    code = db.normalize_box_code(value) if isinstance(value, str) else ""
+    if not code:
+        raise HTTPException(status_code=400, detail="Karobka kodini kiriting")
+    if len(code) > MAX_BOX_CODE:
+        raise HTTPException(status_code=400, detail=f"Kod {MAX_BOX_CODE} ta belgidan oshmasin")
+    return code
+
+
+async def _needed_boxes_body(request: Request) -> dict:
+    if not _rate_ok(f"needed:{_client_ip(request)}", limit=60, window=60):
+        raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid json")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="invalid json")
+    return body
+
+
+@app.get("/api/reports/{report_id}/needed-boxes")
+async def api_needed_boxes_list(request: Request, report_id: int):
+    _auth_or_403(request, state_changing=False)
+    rid = await _require_report(report_id)
+    return {"boxes": await db.list_needed_boxes(rid)}
+
+
+@app.post("/api/reports/{report_id}/needed-boxes")
+async def api_needed_boxes_add(request: Request, report_id: int):
+    body = await _needed_boxes_body(request)
+    identity = _auth_or_403(request, str(body.get("init_data", "")))
+    rid = await _require_report(report_id)
+    codes = body.get("codes")
+    if not isinstance(codes, list) or not codes or len(codes) > db.MAX_NEEDED_BOXES:
+        raise HTTPException(status_code=400, detail="Karobka kodini kiriting")
+    try:
+        added = await db.add_needed_boxes(rid, [_box_code(code) for code in codes])
+    except db.NeededBoxLimit:
+        raise HTTPException(status_code=409, detail=f"Ko'pi bilan {db.MAX_NEEDED_BOXES} ta karobka saqlanadi")
+    log.info("needed boxes added by %s [r%s]: %d", identity, rid, added)
+    return {"ok": True, "added": added, "boxes": await db.list_needed_boxes(rid)}
+
+
+@app.patch("/api/reports/{report_id}/needed-boxes/{box_id}")
+async def api_needed_boxes_rename(request: Request, report_id: int, box_id: int):
+    body = await _needed_boxes_body(request)
+    identity = _auth_or_403(request, str(body.get("init_data", "")))
+    rid = await _require_report(report_id)
+    try:
+        await db.rename_needed_box(rid, box_id, _box_code(body.get("code")))
+    except db.DuplicateName:
+        raise HTTPException(status_code=409, detail="Bu kod ro'yxatda bor")
+    except db.NeededBoxNotFound:
+        raise HTTPException(status_code=404, detail="Karobka topilmadi")
+    log.info("needed box %s renamed by %s [r%s]", box_id, identity, rid)
+    return {"ok": True, "boxes": await db.list_needed_boxes(rid)}
+
+
+@app.delete("/api/reports/{report_id}/needed-boxes/{box_id}")
+async def api_needed_boxes_delete(request: Request, report_id: int, box_id: int):
+    if not _rate_ok(f"needed:{_client_ip(request)}", limit=60, window=60):
+        raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
+    identity = _auth_or_403(request, state_changing=True)
+    rid = await _require_report(report_id)
+    try:
+        await db.delete_needed_box(rid, box_id)
+    except db.NeededBoxNotFound:
+        raise HTTPException(status_code=404, detail="Karobka topilmadi")
+    log.info("needed box %s deleted by %s [r%s]", box_id, identity, rid)
+    return {"ok": True, "boxes": await db.list_needed_boxes(rid)}
 
 
 @app.get("/api/types")
@@ -1145,16 +1255,13 @@ async def api_export_filtered_get(
 
 @app.get("/api/export/monthly")
 async def api_export_monthly(request: Request, month: str = ""):
-    """Per-cargo totals of one month (`YYYY-MM`) or, with `month=all`, of every month."""
+    """Per-cargo totals of one month (`month=YYYY-MM`) or of a whole year (`month=YYYY`)."""
     _auth_or_403(request, state_changing=False)
     if not _rate_ok(f"export_monthly:{_client_ip(request)}", limit=10, window=60):
         raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
     try:
-        if month == "all":
-            content, filename = await monthly_export.build_all_months_excel()
-        else:
-            content, filename = await monthly_export.build_month_excel(month)
-    except monthly_export.InvalidMonth:
+        content, filename = await monthly_export.build_period_excel(month)
+    except monthly_export.InvalidPeriod:
         raise HTTPException(status_code=400, detail="Oy noto'g'ri ko'rsatilgan")
     except monthly_export.NoReports:
         raise HTTPException(status_code=404, detail="Bu davrda reyslar topilmadi")

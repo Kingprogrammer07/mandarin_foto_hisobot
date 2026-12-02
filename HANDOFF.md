@@ -27,7 +27,8 @@ reys_hisoboti_v2/
 │   ├── config.py            # .env o'qish, sozlamalar va kanallar xaritasi
 │   ├── db.py                # Asinxron SQLite (aiosqlite) orqali hisobotlar va balans
 │   ├── excel_export.py      # Excel (kargo, obshiy, umumiy, filtr) va Word (docx) eksport
-│   ├── monthly_export.py    # Oylik va barcha oylar Excel (kargo bo'yicha C va E yig'indisi)
+│   ├── archive_years.py     # Yopilgan yillar (yil papkalari)
+│   ├── monthly_export.py    # Oylik va yillik Excel (kargo bo'yicha C va E yig'indisi)
 │   ├── images.py            # Rasmlarni WebP ga o'tkazish (Pillow, pillow_heif)
 │   ├── outbox.py            # Telegram kanallariga jo'natuvchi navbat va worker
 │   ├── passkeys.py          # WebAuthn passkeys (data/passkeys.json)
@@ -38,10 +39,12 @@ reys_hisoboti_v2/
 │   ├── storage.py           # Cloudflare R2 / S3 asinxron fayl ombori (lokal fallback bilan)
 │   └── storage_migrate.py   # Lokal rasmlarni R2 ga xavfsiz ko'chirish vositasi (Zero Data Loss)
 ├── tests/                   # Pytest avtomatlashtirilgan testlar to'plami
+│   ├── test_archive_years.py
 │   ├── test_db_and_storage.py
 │   ├── test_entries_data.py
 │   ├── test_migrate.py
 │   ├── test_monthly_export.py
+│   ├── test_needed_boxes.py
 │   ├── test_server_api.py
 │   └── test_webp_conversion.py
 ├── assets/                  # Excel shablonlari (.xlsx)
@@ -101,7 +104,8 @@ reys_hisoboti_v2/
 - **`inventory`**: `(report_id, tovar_turi) -> weight`.
 - **`activity`**: Yozuvlar logi (`reys`, `adjust`, `top`, `topchiqgan`, `bizda`, `chiqgan`, `kg_fix`).
 - **`send_queue`**: holatlar — `pending`, `sent`, `canceled`.
-- **`app_settings`**: kalit/qiymat sozlamalari (`last_filter_channel`).
+- **`app_settings`**: kalit/qiymat sozlamalari (`last_filter_channel`, `archive_year_closed:{yil}`).
+- **`needed_boxes`**: reys bo'yicha kerakli karobka kodlari (GG bo'limi).
 - **Balans qoidasi**:
   - `reys`: Sof vazn $\text{net} = \text{weight} - \text{coefficient}$. Faqat `net` inventarga qo'shiladi.
   - `adjust`: Bir tovar turidan boshqasiga vazn ko'chiradi. Agar qoldiq yetmasa `InsufficientStock` (409) beradi.
@@ -125,7 +129,7 @@ reys_hisoboti_v2/
 - `test_migrate.py` — R2 xavfsiz migratsiyasi, ma'lumotlar saqlanishi va unmigrated rasmlar tekshiruvi.
 - `test_server_api.py` — FastAPI marshrutlari, rasmli multipart yuborish, Excel/DOCX eksporti va xavfsizlik (CSRF/Origin) sinovlari.
 - `test_entries_data.py` — yozuvlar ro'yxati ma'lumotlari; `test_webp_conversion.py` — WebP konvertatsiya sinovlari.
-- `test_monthly_export.py` — oylik Excel; yagona izolyatsiyalangan fayl (vaqtinchalik baza ishlatadi).
+- `test_monthly_export.py` — oylik Excel; `test_needed_boxes.py` — kerakli karobkalar; `test_archive_years.py` — yil papkalari. Faqat shu uch fayl vaqtinchalik baza ishlatadi.
 
 ### F. Ishlash Unumdorligi (Performance Tuning)
 - SQLite PRAGMAlari: `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`, `cache_size=-64000`, `temp_store=MEMORY`.
@@ -614,16 +618,38 @@ reys_hisoboti_v2/
 ---
 
 ### FF. Oylik Excel va Windows Uslubidagi Arxiv Papkalari (2026-12-02)
+> **Qisman eskirgan**: `month=all` HH bo'limida yillik (`month=YYYY`) bilan almashtirilgan.
 - **Talab**: oy papkasidan va barcha oylar bo'yicha bitta Excel yuklash; har kargo alohida qatorda, toza ves (C) va karobka plus (E) jami. Arxiv Windows desktopdagi papkalardek ko'rinsin.
-- **Backend** (`app/monthly_export.py`, `GET /api/export/monthly?month=YYYY-MM|all`):
+- **Backend** (`app/monthly_export.py`, `GET /api/export/monthly?month=YYYY-MM|YYYY`):
   - `report_totals(report_id)` — bitta reysning Umumiy hisobot varag'idagi C va E ustunlari. `calculate_report_metrics` og'irliklariga tayanadi, farqlarni varaqqa moslaydi: X-kod `kg_fix` lari xabibga, bo'sh custom kargo chiqmaydi, H3 = C3/G3 (G3 manfiy bo'lsa ham). Istisno — TOP: varaqda doim 0, shuning uchun Obshiy ves `top_total` idan (`metrics["top"]`) olinadi va JAMI ga kiradi.
-  - `build_month_excel` / `build_all_months_excel`; noto'g'ri oy → 400, reys yo'q → 404, limit 10/daqiqa.
+  - `build_period_excel` (`_build_month_excel`, `_build_year_excel`); noto'g'ri oy → 400, reys yo'q → 404, limit 10/daqiqa.
   - Oy Toshkent vaqti (UTC+5) bo'yicha; faqat faol reyslar; "oxirgi 3 ta" ham kiradi.
   - `karobka` va nol qatorlar chiqmaydi. DB migratsiyasi yo'q, `build_umumiy_excel` o'zgarmagan.
   - Obshiy vesi hali kiritilmagan reysda MANDARIN (qoldiq formula) manfiy chiqadi — Umumiy hisobotdagidek, oylik jamiga ham shunday kiradi.
 - **Frontend**: `monthFolderTile`, `monthFolderView`, `monthlyExcelButton`, `downloadMonthlyExcel`; CSS `.folder-grid`, `.folder-tile`, `.folder-view`, `.archive-xls`. Aktivlar `?v=monthlyexcel1`.
 - **Tezlik** (lokal o'lchov, 320 yozuvdan): 47 reys ~1 s, 200 reys ~4 s.
 - **Testlar**: `tests/test_monthly_export.py` varaq bilan tenglikni tekshiradi (to'liqsiz reyslar bilan).
+
+---
+
+### GG. Kerakli Karobkalar va Aniq Qidiruv (2026-12-02)
+- **Talab**: har reys uchun kerakli karobkalar ro'yxati; Top va Bizda qoladiganda shu kod saqlansa ogohlantirish; Yuklanganlarda badge; "1" qidirilganda 10–19 chiqmasligi uchun aniq qidiruv.
+- **Baza**: `needed_boxes(id, report_id, code, created_at, UNIQUE(report_id, code))` — additiv; `_prune` reys bilan birga o'chiradi.
+- **API** (`app/server.py`): `GET|POST /api/reports/{id}/needed-boxes`, `PATCH|DELETE .../{box_id}`; 400 bo'sh/uzun kod, 409 takroriy kod yoki 500 limit (limitda hech narsa saqlanmaydi), 404 boshqa reys karobkasi.
+- **Frontend**: `boxKey`, `isNeededBox`, `loadNeededBoxes`, `warnIfNeeded`, `neededBoxAlert`, `#neededSheet`, `.entry-status--needed`, `#entriesExactBtn`.
+- Ro'yxat reys va Top/Bizda formasi ochilganda yangilanadi; forma ochiq turganda boshqa admin qo'shgan kod forma qayta ochilguncha ko'rinmaydi.
+- `db.normalize_box_code` va `boxKey` bir xil qoida — birga o'zgartiriladi.
+- **Testlar**: `tests/test_needed_boxes.py`.
+
+---
+
+### HH. Yil Papkalari (2026-12-02)
+- **Talab**: yil yopilganda uning oylari bitta yil papkasiga o'tsin (2026, 2027 …); 31-dekabr 23:59 da avtomatik yopilsin; yillik Excel yil papkasida bo'lsin.
+- **Backend**: `app/archive_years.py` — `is_over`, `closed_years`, `set_closed`; `POST /api/archive/years/{year}` (400 noto'g'ri tana, 404 reyssiz yil, 409 tugagan yilni ochish). Yopilish `app_settings` da (`archive_year_closed:{yil}` = `1`/`0`), jadval va migratsiya yo'q. Avtomatik yopilish sanadan hisoblanadi, fon vazifasi yo'q.
+- `monthly_export.build_period_excel(period)`: `YYYY-MM` — oy, `YYYY` — yil.
+- **Frontend**: `archiveRootView`, `yearFolderTile`, `yearFolderView`, `setArchiveYear`, `closedYears`. Ochiq turgan sahifada avtomatik yopilish ro'yxat qayta yuklanganda ko'rinadi.
+- "Oxirgi 3 ta" reys yopilgan yilniki bo'lsa ham yuqorida qoladi; Excelga kiradi.
+- **Testlar**: `tests/test_archive_years.py`. Aktivlar `?v=archiveyears1`.
 
 ---
 

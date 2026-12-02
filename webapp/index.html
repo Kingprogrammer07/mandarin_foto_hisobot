@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#ffffff" id="themeColor" />
   <title>Reys hisoboti</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/css/styles.css?v=monthlyexcel1" />
+  <link rel="stylesheet" href="/css/styles.css?v=archiveyears1" />
 </head>
 <body>
   <!-- Fixed App Background (Video / Image / Glassmorphism Overlay) -->
@@ -459,6 +459,13 @@
           </span>
           <span class="menu-btn__label">Bizdan chiqgan</span>
         </button>
+        <button type="button" class="menu-btn" id="obshiyNeededBtn">
+          <span class="menu-btn__ic">
+            <svg viewBox="0 0 24 24" class="ic"><path d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2Zm0 15-5-2.2L7 18V5h10v13Z"/></svg>
+          </span>
+          <span class="menu-btn__label">Kerakli karobkalar</span>
+          <span class="view-badge" id="neededCount" hidden>0</span>
+        </button>
       </div>
     </div>
   </div>
@@ -575,9 +582,12 @@
     <div class="entries-toolbar" id="entriesToolbar">
       <!-- Search row with search icon, input, clear button, and filter toggle button -->
       <div class="entries-search">
+        <div class="entries-search__box">
         <svg viewBox="0 0 24 24" class="ic entries-search__icon"><path d="M15.5 14h-.8l-.3-.3a6.5 6.5 0 1 0-.7.7l.3.3v.8l5 5 1.5-1.5-5-5Zm-6 0C7 14 5 12 5 9.5S7 5 9.5 5 14 7 14 9.5 12 14 9.5 12 14 9.5 14Z"/></svg>
         <input type="search" id="entriesSearchInput" class="entries-search__input" placeholder="Kod yoki tovar bo'yicha qidiruv…" autocomplete="off" />
         <button type="button" id="entriesSearchClear" class="entries-search__clear" aria-label="Tozalash" hidden>×</button>
+        </div>
+        <button type="button" id="entriesExactBtn" class="entries-exact" aria-pressed="false" title="Faqat aynan shu kod yoki tovar">Aniq</button>
         <button type="button" id="entriesFilterToggle" class="entries-filter-toggle" aria-label="Filtrlar">
           <svg viewBox="0 0 24 24" class="ic"><path d="M10 18h4v-2h-4v2ZM3 6v2h18V6H3Zm3 7h12v-2H6v2Z"/></svg>
           <span class="filter-dot" id="entriesFilterDot" hidden></span>
@@ -898,6 +908,29 @@
     </div>
   </div>
 
+  <!-- Kerakli karobkalar (per-report watch list) sheet -->
+  <div class="sheet-backdrop" id="neededBackdrop" hidden></div>
+  <div class="sheet sheet--tall" id="neededSheet" hidden role="dialog" aria-modal="true" aria-labelledby="neededTitle">
+    <div class="sheet__grip"><span class="sheet__handle" aria-hidden="true"></span></div>
+    <div class="sheet__top">
+      <span class="sheet__title" id="neededTitle">Kerakli karobkalar</span>
+      <button type="button" class="sheet__close" id="neededClose" aria-label="Yopish">
+        <svg viewBox="0 0 24 24" class="ic"><path d="M18.3 5.7 12 12l-6.3-6.3-1.4 1.4L10.6 13.4 4.3 19.7l1.4 1.4L12 14.8l6.3 6.3 1.4-1.4-6.3-6.3 6.3-6.3z"/></svg>
+      </button>
+    </div>
+    <div class="sheet__pad">
+      <div class="filter-field">
+        <label for="neededInput" class="filter-field__label">Karobka kodi:</label>
+        <textarea id="neededInput" class="input needed-input" rows="2" placeholder="Masalan: 12345, 678" autocomplete="off" autocapitalize="off"></textarea>
+        <span class="filter-field__hint">Bir nechta kodni vergul bilan yoki yangi qatordan yozing. Top va Bizda qoladigan uchun ishlaydi.</span>
+      </div>
+      <button type="button" class="btn btn--primary" id="neededAddBtn">Qo'shish</button>
+      <p class="login__error" id="neededError" role="alert" hidden></p>
+      <p class="needed-state" id="neededState" aria-live="polite"></p>
+      <ul class="needed-list" id="neededList"></ul>
+    </div>
+  </div>
+
   <!-- Settings sheet -->
   <div class="sheet-backdrop" id="setBackdrop" hidden></div>
   <div class="sheet" id="setSheet" hidden role="dialog" aria-modal="true">
@@ -1105,6 +1138,6 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=monthlyexcel1"></script>
+  <script src="/js/app.js?v=archiveyears1"></script>
 </body>
 </html>

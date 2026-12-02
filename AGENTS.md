@@ -79,7 +79,8 @@ Completely asynchronous via `aiosqlite` with connection management behind an `as
   once forwarded.
 - `send_queue` — durable outbox (`pending | sent | canceled`, attempts, `next_at`,
   `last_error`). Soft-deleting an entry or report cancels its pending sends.
-- `app_settings` — key/value store (currently `last_filter_channel`).
+- `app_settings` — key/value store (`last_filter_channel`, `archive_year_closed:{year}`).
+- `needed_boxes` — optional per-report karobka codes to watch for, `UNIQUE(report_id, code)`.
 - `schema_migrations` — names of applied one-off **data** migrations.
 
 Balance rules: `reys` adds `net = weight − coefficient`. `adjust` moves weight
@@ -124,7 +125,9 @@ Serves `webapp/` (`/` → index, `/css`, `/js`) plus:
   `POST /api/webauthn/{register,auth}/{begin,complete}`.
 - Reports — `GET|POST /api/reports`, `PATCH|DELETE /api/reports/{id}`,
   `POST /api/reports/{id}/{zero-top-coefficients,special-name,adjust-kg}`,
-  `GET /api/reports/{id}/special-text` (alias `/api/export/docx-text`).
+  `GET /api/reports/{id}/special-text` (alias `/api/export/docx-text`),
+  `GET|POST /api/reports/{id}/needed-boxes`, `PATCH|DELETE .../needed-boxes/{box_id}`.
+- Archive — `POST /api/archive/years/{year}` (close / reopen a year folder).
 - Types — `GET|POST /api/types`, `DELETE /api/types/{name}`.
 - Entries (all multipart, all return `entry_id`, all `report_id`-scoped) —
   `POST|PUT /api/report`, `POST|PUT /api/adjust`, `POST|PUT /api/obshiy`,
@@ -134,7 +137,7 @@ Serves `webapp/` (`/` → index, `/css`, `/js`) plus:
   `/api/activity`, `/api/entry/{id}/photo/{idx}`, `/healthz`.
 - Exports — `GET /api/export/{kargo,obshiy,summary}` (streamed `.xlsx`),
   `GET /api/export/docx` (`.docx`), `GET|POST /api/export/filtered` (cross-report `.xlsx`),
-  `GET /api/export/monthly?month=YYYY-MM|all` (per-cargo monthly totals).
+  `GET /api/export/monthly?month=YYYY-MM|YYYY` (per-cargo monthly / yearly totals).
 - Sending — `POST /api/send-bulk` (`mode: unsent|sent`, or an explicit
   `entry_ids` list) enqueues into `send_queue` and calls `queue.dispatch_send()`.
   `POST /api/send-filtered` bypasses `send_queue`: an in-memory background task that
@@ -305,8 +308,20 @@ Saving is a `FormData` POST carrying `tg.initData`.
   - **Muammo**: Ilgari ko'p reysli filtrda (`#reportsFilterSheet`) `TOP` kargosi tanlanganda, Obshiy ves dagi haqiqiy TOP kargo og'irligi (`top_total`) o'rniga adashib "Bizda qoladigan" og'irligi (`bizda_total`) yuklab berilar va Telegram kanalga ham faqat `bizda` yozuvlari yuborilar edi.
   - **Yechim**: `calculate_report_metrics` da `top_total` va `bizda_total` mustaqil hisoblandi. `build_filtered_cross_report_excel` hamda `app/db.py` dagi `get_matching_type_photos`, `get_matching_type_entries` da `top` (`action == 'top'`) hamda `bizda` (`action == 'bizda'`) qat'iy ajratildi.
   - **Frontend**: Mahsulot turlari ro'yxatiga `BIZDA` opsiyasi qo'shildi, shunda foydalanuvchi xohlasa alohida TOP kargo, xohlasa BIZDA (O'zimizga qoladigan) yuklarini mustaqil Excel qilib yuklab olishi va Telegram kanalga yuborishi mumkin. Aktivlar `?v=topbizdafix1` bilan cache-bust qilindi.
-- **Oylik Excel va Windows uslubidagi arxiv papkalari (`app/monthly_export.py`, `GET /api/export/monthly?month=YYYY-MM|all`)**:
-  - Har oy papkasidagi "Excel" tugmasi: shu oydagi barcha faol reyslar bo'yicha har kargo alohida qatorda — `Toza ves` (Umumiy hisobot C ustuni) va `Karobka plus` (E ustuni) yig'indisi. "Barcha oylar" tugmasi (`month=all`): bitta sahifada oylar yonma-yon, oxirida JAMI ustunlari.
+- **Oylik Excel va Windows uslubidagi arxiv papkalari (`app/monthly_export.py`, `GET /api/export/monthly?month=YYYY-MM|YYYY`)**:
+  - Har oy papkasidagi "Excel" tugmasi: shu oydagi barcha faol reyslar bo'yicha har kargo alohida qatorda — `Toza ves` (Umumiy hisobot C ustuni) va `Karobka plus` (E ustuni) yig'indisi. Yil (`month=YYYY`): bitta sahifada shu yil oylari yonma-yon, oxirida JAMI ustunlari.
   - Oy serverda Toshkent vaqti (UTC+5) bo'yicha `created_at` dan aniqlanadi; "oxirgi 3 ta"dagi reyslar ham kiradi, shuning uchun Exceldagi reyslar soni papkadagidan ko'p bo'lishi mumkin. O'chirilgan reyslar kirmaydi.
   - Hisob `build_umumiy_excel` varag'iga aynan teng bo'lishi shart (`tests/test_monthly_export.py` tekshiradi): X-kodlar va ularning `kg_fix` i `xabib` ga qo'shiladi, G3 ≤ 0 holati ham varaqdagidek. Formulalar o'zgarsa, ikkalasi birga yangilanadi. Istisno — TOP: varaqda doim 0, shuning uchun Obshiy ves `top_total` idan olinadi (`metrics["top"]`) va JAMI ga kiradi.
-  - Arxiv endi papka ikonkalari to'ri (`.folder-grid`); papka bosilganda ichi shu joyda ochiladi (`.folder-view`, "Papkalar" tugmasi bilan qaytiladi). Holat faqat xotirada (`openArchiveMonth`), `localStorage` ishlatilmaydi. Assets cache-busted with `?v=monthlyexcel1`.
+  - Arxiv endi papka ikonkalari to'ri (`.folder-grid`); papka bosilganda ichi shu joyda ochiladi (`.folder-view`, "Papkalar" tugmasi bilan qaytiladi). Holat faqat xotirada (`openArchiveMonth`, `openArchiveYear`), `localStorage` ishlatilmaydi. Assets cache-busted with `?v=monthlyexcel1`.
+- **Kerakli karobkalar va aniq qidiruv (`needed_boxes`, `#neededSheet`)**:
+  - Har reys uchun ixtiyoriy karobka kodlari ro'yxati (Top va Bizda qoladigan uchun bitta umumiy). Obshiy ves oynasidagi `#obshiyNeededBtn` orqali ochiladi; qo'shish (vergul / `;` / yangi qator bilan bir nechta), tahrirlash, o'chirish. Limit: 500 ta kod, kod 40 belgigacha.
+  - API: `GET|POST /api/reports/{id}/needed-boxes`, `PATCH|DELETE /api/reports/{id}/needed-boxes/{box_id}`.
+  - Kod bo'sh joy va harf kattaligidan qat'i nazar solishtiriladi: `db.normalize_box_code` va `app.js` dagi `boxKey` **bir xil bo'lishi shart**. `01` va `1` har xil.
+  - Saqlash muvaffaqiyatli bo'lgach "Bu karobka sizga kerak edi" oynasi chiqadi, "Tushunarli" bosilguncha turadi, fast mode kamerasi undan keyin ochiladi. Tahrirda (forma va lightbox) kod o'zgarsa ham chiqadi. Tekshiruv klientda; oxirgi 20 reys ro'yxati `localStorage` (`reys_needed_boxes`) da keshlanadi, oflayn ham ishlaydi. `/api/obshiy` o'zgarmagan.
+  - Yuklanganlarda (top, bizda) "Kerakli" badge joriy ro'yxatdan hisoblanadi, yozuvda saqlanmaydi.
+  - Yuklanganlar qidiruvida "Aniq" tugmasi (`#entriesExactBtn`, 6 bo'limda): kod yoki tovar to'liq teng bo'lishi kerak, og'irlik qidirilmaydi; standart o'chiq. Assets cache-busted with `?v=neededboxes1`.
+- **Yil papkalari (`app/archive_years.py`, `POST /api/archive/years/{year}` `{closed: bool}`)**:
+  - Yopilmagan yil oylari arxivda alohida papka; yopilgan yil bitta yil papkasi (2026, 2027 …), ichida oylar, ular ichida reyslar. Reyslar o'zgarmaydi, faqat ko'rinish.
+  - Yil "2026 yilni yopish" tugmasi bilan (barcha adminlarga umumiy, `app_settings` kaliti `archive_year_closed:{yil}`) yoki 31-dekabr 23:59 (Toshkent) dan avtomatik yopiladi. Avtomatik qismi har so'rovda sanadan hisoblanadi, cron yo'q. Qo'lda yopilgani qayta ochiladi, tugagan yil ochilmaydi (409).
+  - `GET /api/reports` `closed_years: [{year, auto}]` qaytaradi.
+  - Excel: yil papkasi `month=YYYY` (yil oylari yonma-yon + JAMI). "Barcha oylar" yil ochiq paytda Arxiv yonida faqat shu yilni, yopilgach yil papkasi ichida yuklaydi. `month=all` olib tashlandi. Assets cache-busted with `?v=archiveyears1`.

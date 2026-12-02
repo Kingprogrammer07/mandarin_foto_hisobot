@@ -120,7 +120,7 @@ async def test_month_excel_sums_reports(isolated_db):
     deleted = await _full_report("Deleted", datetime(2026, 11, 10, tzinfo=TZ))
     await db.delete_report(deleted)
 
-    content, filename = await monthly_export.build_month_excel("2026-11")
+    content, filename = await monthly_export.build_period_excel("2026-11")
     assert filename == "Noyabr 2026 OYLIK HISOBOT.xlsx"
     ws = openpyxl.load_workbook(io.BytesIO(content)).active
     assert ws["A1"].value == "Noyabr 2026 — 2 ta reys"
@@ -142,7 +142,7 @@ async def test_month_excel_sums_reports(isolated_db):
 
 
 @pytest.mark.asyncio
-async def test_all_months_excel(isolated_db):
+async def test_year_excel(isolated_db):
     await db.init()
     await _full_report("Nov", datetime(2026, 11, 15, tzinfo=TZ))
     await _full_report("Dec", datetime(2026, 12, 1, 0, 0, tzinfo=TZ))
@@ -150,10 +150,13 @@ async def test_all_months_excel(isolated_db):
     await _bizda(only_nov, 50, 1)
     await _reys(only_nov, "MEBEL", 20)
 
-    content, filename = await monthly_export.build_all_months_excel()
-    assert filename == "BARCHA OYLAR HISOBOTI.xlsx"
+    await _full_report("Next year", datetime(2027, 1, 1, 0, 0, tzinfo=TZ))
+    await _full_report("Last year", datetime(2025, 12, 31, 23, 59, tzinfo=TZ))
+
+    content, filename = await monthly_export.build_period_excel("2026")
+    assert filename == "2026 YILLIK HISOBOT.xlsx"
     ws = openpyxl.load_workbook(io.BytesIO(content)).active
-    assert ws["A1"].value == "Barcha oylar — 3 ta reys"
+    assert ws["A1"].value == "2026-yil — 3 ta reys"
     assert [ws.cell(2, c).value for c in (2, 4, 6)] == [
         "Noyabr 2026 (2 ta reys)", "Dekabr 2026 (1 ta reys)", "JAMI"]
 
@@ -176,7 +179,7 @@ async def test_cargo_name_is_never_a_formula(isolated_db):
     rid = await _report("Formula", datetime(2026, 11, 15, tzinfo=TZ))
     await _bizda(rid, 50, 1)
     await _reys(rid, "=1+1", 20)
-    content, _ = await monthly_export.build_month_excel("2026-11")
+    content, _ = await monthly_export.build_period_excel("2026-11")
     ws = openpyxl.load_workbook(io.BytesIO(content)).active
     cell = next(c for c in ws["A"] if c.value == "=1+1")
     assert cell.data_type != "f"
@@ -186,7 +189,7 @@ async def test_cargo_name_is_never_a_formula(isolated_db):
 async def test_report_without_entries(isolated_db):
     await db.init()
     await _report("Empty", datetime(2026, 11, 15, tzinfo=TZ))
-    content, _ = await monthly_export.build_month_excel("2026-11")
+    content, _ = await monthly_export.build_period_excel("2026-11")
     ws = openpyxl.load_workbook(io.BytesIO(content)).active
     assert [ws.cell(3, c).value for c in (1, 2, 3)] == ["JAMI", 0, 0]
 
@@ -198,17 +201,17 @@ async def test_monthly_endpoint(isolated_db, monkeypatch):
     transport = httpx.ASGITransport(app=app)
     url = "/api/export/monthly"
     async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as client:
-        assert (await client.get(url, params={"month": "all"})).status_code == 403
+        assert (await client.get(url, params={"month": "2026"})).status_code == 403
 
         client.cookies.set("reys_session", security.issue_session("monthly"))
-        assert (await client.get(url, params={"month": "all"})).status_code == 404
+        assert (await client.get(url, params={"month": "2026"})).status_code == 404
         assert (await client.get(url, params={"month": "2026-11"})).status_code == 404
-        for bad in ("", "2026-13", "2026-1", "2026-11-01", "noyabr"):
+        for bad in ("", "2026-13", "2026-1", "2026-11-01", "noyabr", "all"):
             assert (await client.get(url, params={"month": bad})).status_code == 400, bad
 
         await _report("Nov", datetime(2026, 11, 15, tzinfo=TZ))
         server._RATE.clear()
-        for month, name in (("2026-11", "Noyabr%202026"), ("all", "BARCHA%20OYLAR")):
+        for month, name in (("2026-11", "Noyabr%202026"), ("2026", "2026%20YILLIK")):
             res = await client.get(url, params={"month": month})
             assert res.status_code == 200
             assert "spreadsheetml" in res.headers["content-type"]

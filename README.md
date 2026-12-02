@@ -86,7 +86,9 @@ gives two sections:
 
 **Obshiy ves** — four subsections (`Top`, `Topdan chiqgan`, `Bizda qoladigan`,
 `Bizdan chiqgan`) sharing one form: photos + karobka kodi + weight. These rows are
-recorded and exported but do not move the inventory balance.
+recorded and exported but do not move the inventory balance. An optional
+**Kerakli karobkalar** list per report warns when a listed karobka code is saved in
+Top or Bizda qoladigan.
 
 **Kargolarga tarqatish** — three tabs:
 
@@ -102,7 +104,7 @@ the channel), and **Faolligim** shows a per-report, date-filtered activity log.
 Each section has an Excel export; the home screen exports the per-report summary,
 a Word (`.docx`) report for reports with a special name, and a cross-report Excel
 filtered by tovar turi (also sendable to a Telegram channel). Archive folders export
-per-cargo totals for one month or for all months.
+per-cargo totals for a month or a year; closed years collapse into one folder.
 
 ## Security
 

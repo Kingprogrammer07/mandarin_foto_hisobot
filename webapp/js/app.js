@@ -301,6 +301,17 @@
     obshiyScreen: $("#obshiyScreen"),
     obshiyBackBtn: $("#obshiyBackBtn"),
     obshiyTopBtn: $("#obshiyTopBtn"),
+    obshiyNeededBtn: $("#obshiyNeededBtn"),
+    neededCount: $("#neededCount"),
+    neededBackdrop: $("#neededBackdrop"),
+    neededSheet: $("#neededSheet"),
+    neededTitle: $("#neededTitle"),
+    neededClose: $("#neededClose"),
+    neededInput: $("#neededInput"),
+    neededAddBtn: $("#neededAddBtn"),
+    neededError: $("#neededError"),
+    neededState: $("#neededState"),
+    neededList: $("#neededList"),
     obshiyTopChiqganBtn: $("#obshiyTopChiqganBtn"),
     obshiyBizdaBtn: $("#obshiyBizdaBtn"),
     obshiyChiqganBtn: $("#obshiyChiqganBtn"),
@@ -341,6 +352,7 @@
     entriesToolbar: $("#entriesToolbar"),
     entriesSearchInput: $("#entriesSearchInput"),
     entriesSearchClear: $("#entriesSearchClear"),
+    entriesExactBtn: $("#entriesExactBtn"),
     entriesFilterToggle: $("#entriesFilterToggle"),
     entriesFilterDot: $("#entriesFilterDot"),
     entriesFilterPanel: $("#entriesFilterPanel"),
@@ -591,6 +603,7 @@
       (els.specialTextSheet && !els.specialTextSheet.hidden) ||
       (els.kgFixSheet && !els.kgFixSheet.hidden) ||
       (els.presetSheet && !els.presetSheet.hidden) ||
+      !els.neededSheet.hidden ||
       (els.bgSettingsSheet && !els.bgSettingsSheet.hidden)
     );
   }
@@ -605,11 +618,14 @@
 
   // Telegram BackButton: dismiss the topmost overlay, else go home.
   function onBack() {
+    const neededOk = document.querySelector(".needed-alert__ok");
+    if (neededOk) { neededOk.click(); return; }
     if (!els.lightbox.hidden) { closeLightbox(); return; }
     if (!els.camModal.hidden) { closeCamera(); return; }
     if (!els.entryActSheet.hidden) { closeEntryActions(); return; }
     if (!els.outboxSheet.hidden) { closeOutboxDiag(); return; }
     if (els.presetSheet && !els.presetSheet.hidden) { closePresetSheet(); return; }
+    if (!els.neededSheet.hidden) { closeNeededSheet(); return; }
     if (els.specialTextSheet && !els.specialTextSheet.hidden) { closeSpecialTextModal(); return; }
     if (els.specialReysSheet && !els.specialReysSheet.hidden) { closeSpecialReysSheet(); return; }
     if (els.kgFixSheet && !els.kgFixSheet.hidden) { closeKgFixSheet(); return; }
@@ -1168,6 +1184,8 @@
     const boxWeight = isReysEdit ? 0 : coefficient;
     if (isReysEdit && weight - coefficient < 0) { showToast("Koeffitsient og'irlikdan katta", true); return; }
     const net = isReysEdit ? Math.round((weight - coefficient) * 1e4) / 1e4 : weight;
+    const { section } = lb;
+    const codeChanged = !isReysEdit && boxKey(e.code) !== boxKey(name);
 
     lbSaving = true;
     els.lbEditSave.disabled = true;
@@ -1201,6 +1219,7 @@
       closeLightboxEdit(true);
       renderEntries();
       showToast(json.edited ? "Yangilandi ✓" : "O'zgarish yo'q");
+      if (codeChanged) await warnIfNeeded(section, name);
     } catch (err) {
       showToast(err.message || "Yangilab bo'lmadi", true);
     } finally {
@@ -1337,7 +1356,7 @@
     }
   }
 
-  // month: "YYYY-MM" for one month, "all" for every month in one sheet.
+  // month: "YYYY-MM" for one month, "YYYY" for every month of that year.
   async function downloadMonthlyExcel(month, btn) {
     if (btn.disabled) return;
     btn.disabled = true;
@@ -1458,7 +1477,10 @@
     "Iyul", "Avgust", "Sentabr", "Oktyabr", "Noyabr", "Dekabr"
   ];
 
-  let openArchiveMonth = ""; // key of the folder whose contents are shown, "" = folder grid
+  let openArchiveMonth = ""; // "YYYY-MM" whose reports are shown, "" = folders
+  let openArchiveYear = ""; // closed year whose months are shown, "" = top level
+  let closedYears = []; // [{ year, auto }] from the server; auto = ended, cannot be reopened
+  let archiveYearBusy = false;
 
   function groupReportsByYearMonth(reports) {
     const map = new Map();
@@ -1490,61 +1512,165 @@
     '<path class="folder-front" d="M8 25h30c1.7 0 3.3-.7 4.5-1.9l2.6-2.6A6.4 6.4 0 0 1 49.6 18.6H88a6 6 0 0 1 6 6V66a6 6 0 0 1-6 6H8a6 6 0 0 1-6-6V31a6 6 0 0 1 6-6Z"/>' +
     "</svg>";
 
-  function showArchiveMonth(key, focusSelector) {
-    openArchiveMonth = key;
+  function showArchive(year, month, focusSelector) {
+    openArchiveYear = year;
+    openArchiveMonth = month;
     haptic("select");
     renderReports(homeReports, homeReportsMax, true);
     const target = els.reportList.querySelector(focusSelector);
     if (target) target.focus({ preventScroll: true });
   }
 
-  function monthFolderTile(group) {
+  const closedYear = (year) => closedYears.find((y) => String(y.year) === String(year));
+
+  function folderTile({ key, label, count, excel, onOpen }) {
     const li = document.createElement("li");
     li.className = "folder-tile";
-
     const open = document.createElement("button");
     open.type = "button";
     open.className = "folder-tile__open";
-    open.dataset.month = group.key;
+    open.dataset.folder = key;
     open.innerHTML = FOLDER_SVG;
     const name = document.createElement("span");
     name.className = "folder-tile__name";
-    name.textContent = group.label;
-    const count = document.createElement("span");
-    count.className = "folder-tile__count";
-    count.textContent = `${group.reports.length} ta reys`;
-    open.append(name, count);
-    open.addEventListener("click", () => showArchiveMonth(group.key, ".folder-view__back"));
-
-    li.append(open, monthlyExcelButton(group.key, "Excel", `${group.label}: oylik Excel yuklab olish`));
+    name.textContent = label;
+    const sub = document.createElement("span");
+    sub.className = "folder-tile__count";
+    sub.textContent = `${count} ta reys`;
+    open.append(name, sub);
+    open.addEventListener("click", onOpen);
+    li.append(open, monthlyExcelButton(key, "Excel", excel));
     return li;
   }
 
-  function monthFolderView(group) {
-    const view = document.createElement("div");
-    view.className = "folder-view";
+  function folderGrid(tiles) {
+    const ul = document.createElement("ul");
+    ul.className = "folder-grid";
+    ul.append(...tiles);
+    return ul;
+  }
 
+  function folderHead(title, backText, onBackClick, excelBtn) {
     const head = document.createElement("div");
     head.className = "folder-view__head";
     const back = document.createElement("button");
     back.type = "button";
     back.className = "folder-view__back";
-    back.setAttribute("aria-label", "Papkalarga qaytish");
-    back.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg><span>Papkalar</span>';
-    back.addEventListener("click", () => showArchiveMonth("", `.folder-tile__open[data-month="${group.key}"]`));
-    const title = document.createElement("h2");
-    title.className = "folder-view__title";
-    title.textContent = group.label;
-    head.append(back, title, monthlyExcelButton(group.key, "Excel", `${group.label}: oylik Excel yuklab olish`));
+    back.setAttribute("aria-label", `Orqaga: ${backText}`);
+    back.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg>';
+    const span = document.createElement("span");
+    span.textContent = backText;
+    back.appendChild(span);
+    back.addEventListener("click", onBackClick);
+    const h = document.createElement("h2");
+    h.className = "folder-view__title";
+    h.textContent = title;
+    head.append(back, h, excelBtn);
+    return head;
+  }
 
+  function monthFolderTile(group) {
+    return folderTile({
+      key: group.key,
+      label: group.label,
+      count: group.reports.length,
+      excel: `${group.label}: oylik Excel yuklab olish`,
+      onOpen: () => showArchive(openArchiveYear, group.key, ".folder-view__back"),
+    });
+  }
+
+  function yearFolderTile(year, groups) {
+    return folderTile({
+      key: String(year),
+      label: String(year),
+      count: groups.reduce((n, g) => n + g.reports.length, 0),
+      excel: `${year}: yillik Excel yuklab olish`,
+      onOpen: () => showArchive(String(year), "", ".folder-view__back"),
+    });
+  }
+
+  function monthFolderView(group) {
+    const year = closedYear(group.year) ? String(group.year) : "";
+    const view = document.createElement("div");
     const ul = document.createElement("ul");
     ul.className = "report-list report-list--archive-month";
     group.reports.forEach((rep) => ul.appendChild(reportItem(rep)));
-    view.append(head, ul);
+    view.append(
+      folderHead(
+        group.label,
+        year || "Papkalar",
+        () => showArchive(year, "", `[data-folder="${group.key}"]`),
+        monthlyExcelButton(group.key, "Excel", `${group.label}: oylik Excel yuklab olish`)
+      ),
+      ul
+    );
     return view;
   }
 
-  function archiveToggle(count) {
+  function yearFolderView(closed, groups) {
+    const view = document.createElement("div");
+    view.append(
+      folderHead(
+        String(closed.year),
+        "Papkalar",
+        () => showArchive("", "", `[data-folder="${closed.year}"]`),
+        monthlyExcelButton(String(closed.year), "Barcha oylar", `${closed.year}: yillik Excel yuklab olish`)
+      ),
+      folderGrid(groups.map(monthFolderTile))
+    );
+    if (!closed.auto) view.append(archiveYearButton(closed.year, false));
+    return view;
+  }
+
+  function archiveRootView(groups) {
+    const view = document.createElement("div");
+    const open = groups.filter((g) => !closedYear(g.year));
+    const closed = closedYears
+      .map((y) => [y, groups.filter((g) => g.year === y.year)])
+      .filter(([, list]) => list.length);
+    view.append(folderGrid([
+      ...open.map(monthFolderTile),
+      ...closed.map(([y, list]) => yearFolderTile(y.year, list)),
+    ]));
+    new Set(open.map((g) => g.year)).forEach((year) => view.append(archiveYearButton(year, true)));
+    return view;
+  }
+
+  function archiveYearButton(year, close) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn--ghost archive-year-btn";
+    btn.textContent = close ? `${year} yilni yopish` : `${year} yilni qayta ochish`;
+    btn.addEventListener("click", () => setArchiveYear(year, close, btn));
+    return btn;
+  }
+
+  async function setArchiveYear(year, close, btn) {
+    if (archiveYearBusy) return;
+    if (close && !(await confirmDialog(`${year} yil yopilsinmi? Oylar "${year}" papkasiga o'tadi, reyslar o'zgarmaydi.`))) return;
+    archiveYearBusy = true;
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/archive/years/${year}`, {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ init_data: inTelegram ? tg.initData : "", closed: close }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(formatApiError(json.detail, "Saqlab bo'lmadi"));
+      closedYears = json.closed_years;
+      showToast(close ? `${year} yil yopildi` : `${year} yil qayta ochildi`);
+      showArchive("", "", close ? `[data-folder="${year}"]` : ".folder-tile__open");
+    } catch (e) {
+      showToast(e instanceof TypeError ? "Internet yo'q. Qayta urinib ko'ring." : e.message, true);
+      haptic("rigid");
+      btn.disabled = false;
+    } finally {
+      archiveYearBusy = false;
+    }
+  }
+
+  function archiveToggle(count, openYear) {
     const li = document.createElement("li");
     li.className = "report-archive";
     const btn = document.createElement("button");
@@ -1554,10 +1680,12 @@
     btn.innerHTML = `<span style="display:flex;align-items:center;gap:8px;"><svg viewBox="0 0 24 24" class="ic" style="width:18px;height:18px;"><path d="M20 2H4c-1.1 0-2 .9-2 2v3.01c0 .72.43 1.34 1 1.69V20c0 1.1 1.1 2 2 2h14c.9 0 2-.9 2-2V8.7c.57-.35 1-.97 1-1.69V4c0-1.1-.9-2-2-2zm-1 18H5V9h14v11zm1-13H4V4h16v3z"/><path d="M9 12h6v2H9z"/></svg> Arxiv</span><strong>${count} ta reys</strong><svg viewBox="0 0 24 24" class="ic"><path d="m7 10 5 5 5-5z"/></svg>`;
     btn.addEventListener("click", () => {
       homeArchiveOpen = !homeArchiveOpen;
+      openArchiveYear = "";
       openArchiveMonth = "";
       renderReports(homeReports, homeReportsMax, true);
     });
-    li.append(btn, monthlyExcelButton("all", "Barcha oylar", "Barcha oylar bo'yicha Excel yuklab olish"));
+    li.append(btn);
+    if (openYear) li.append(monthlyExcelButton(String(openYear), "Barcha oylar", `${openYear}: barcha oylar Excelini yuklab olish`));
     return li;
   }
 
@@ -1591,6 +1719,8 @@
       max,
       open: homeArchiveOpen,
       openMonth: openArchiveMonth,
+      openYear: openArchiveYear,
+      closedYears,
       q,
     });
     if (!force && key === homeRenderKey) return;
@@ -1626,20 +1756,18 @@
     reports.slice(0, 3).forEach((rep) => frag.appendChild(reportItem(rep)));
     const archived = reports.slice(3);
     if (archived.length) {
-      frag.appendChild(archiveToggle(archived.length));
+      const groups = groupReportsByYearMonth(archived);
+      const openGroup = groups.find((grp) => !closedYear(grp.year));
+      frag.appendChild(archiveToggle(archived.length, openGroup && openGroup.year));
       if (homeArchiveOpen) {
         const wrap = document.createElement("li");
         wrap.className = "report-archive__panel is-open";
-        const groups = groupReportsByYearMonth(archived);
-        const current = groups.find((grp) => grp.key === openArchiveMonth);
-        if (current) {
-          wrap.appendChild(monthFolderView(current));
-        } else {
-          const ul = document.createElement("ul");
-          ul.className = "folder-grid";
-          groups.forEach((grp) => ul.appendChild(monthFolderTile(grp)));
-          wrap.appendChild(ul);
-        }
+        const month = groups.find((grp) => grp.key === openArchiveMonth);
+        const yearGroups = groups.filter((grp) => String(grp.year) === openArchiveYear);
+        const year = closedYear(openArchiveYear);
+        if (month) wrap.appendChild(monthFolderView(month));
+        else if (year && yearGroups.length) wrap.appendChild(yearFolderView(year, yearGroups));
+        else wrap.appendChild(archiveRootView(groups));
         frag.appendChild(wrap);
       }
     }
@@ -1654,6 +1782,7 @@
       const reports = (res.ok && json.reports) || [];
       homeReports = reports;
       homeReportsMax = json.max || 200;
+      closedYears = json.closed_years || [];
       if (json.last_filter_channel) {
         state.lastFilterChannel = json.last_filter_channel;
       }
@@ -1756,6 +1885,8 @@
     setTab("report");
     loadTypes();
     loadInventory();
+    restoreNeededBoxes(rep.id);
+    loadNeededBoxes();
     OBSHIY_SECTIONS.forEach(loadEntries);
     loadEntries("reys");
     loadEntries("adjust");
@@ -1806,6 +1937,7 @@
     document.body.classList.add("locked");
     if (state.reportId) setRoute(`/report/${state.reportId}/obshiy/${section}`);
     syncBackButton();
+    if (NEEDED_SECTIONS.includes(section)) loadNeededBoxes();
   }
 
   function updateViewCount() {
@@ -1918,6 +2050,7 @@
         return;
       }
       try {
+        const codeChanged = boxKey(editingEntry.code) !== boxKey(code);
         const fd = new FormData();
         fd.append("init_data", inTelegram ? tg.initData : "");
         fd.append("report_id", String(state.reportId));
@@ -1938,7 +2071,8 @@
         showToast("Yangilandi ✓");
         resetTop(false);
         updateViewCount();
-        returnToEditedEntry(state.formSection, edited);
+        if (codeChanged) await warnIfNeeded(state.formSection, code);
+        if (!els.topScreen.hidden) returnToEditedEntry(state.formSection, edited);
       } catch (e) {
         showToast(e.message || "Xatolik", true);
       } finally {
@@ -1959,7 +2093,8 @@
         }, files);
         showToast("Saqlandi ✓");
         resetTop(false);
-        if (state.topFast) { activePk = "topPhotos"; openCamera(); }
+        await warnIfNeeded(state.formSection, code);
+        if (state.topFast && !els.topScreen.hidden) { activePk = "topPhotos"; openCamera(); }
       } catch (e) {
         showToast(e.message || "Xatolik", true);
       } finally {
@@ -1970,6 +2105,7 @@
     }
     if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
     if (editingEntry) {
+      const codeChanged = boxKey(editingEntry.code) !== boxKey(code);
       const changed = !sameText(editingEntry.code, code) ||
         !sameNum(editingEntry.weight, weight) ||
         !sameNum(editingEntry.boxWeight || editingEntry.coefficient || 0, boxWeight);
@@ -1988,6 +2124,7 @@
       updateViewCount();
       savingTop = false;
       updateTopSaveAvailability();
+      if (codeChanged) await warnIfNeeded(state.formSection, code);
       return; // no fast-mode camera reopen while editing
     }
     state.entries[state.formSection].push({ code, weight, coefficient, boxWeight, coefMode: state.topCoef.mode, net, files, ts: Date.now() });
@@ -2081,9 +2218,264 @@
     editReturn = null;
   }
 
+  // ---- Kerakli karobkalar (optional per-report watch list) ----
+  const NEEDED_CACHE_KEY = "reys_needed_boxes"; // { reportId: boxes } of recent reports, for offline saves
+  const NEEDED_SECTIONS = ["top", "bizda"];
+  let neededBoxes = []; // [{ id, code }] of the open report
+  let neededKeys = new Set();
+  let neededEditId = null; // row being edited
+  let neededBusy = false;
+  let neededSeq = 0; // bumped by every load and change, so a late GET cannot undo a change
+
+  // Must match db.normalize_box_code
+  const boxKey = (code) => String(code == null ? "" : code).trim().replace(/\s+/g, " ").toUpperCase();
+
+  function isNeededBox(section, code) {
+    const key = boxKey(code);
+    return !!key && NEEDED_SECTIONS.includes(section) && neededKeys.has(key);
+  }
+
+  function setNeededBoxes(boxes) {
+    neededBoxes = Array.isArray(boxes) ? boxes : [];
+    neededKeys = new Set(neededBoxes.map((b) => boxKey(b.code)));
+    els.neededCount.textContent = String(neededBoxes.length);
+    els.neededCount.hidden = !neededBoxes.length;
+    if (!els.neededSheet.hidden) renderNeededList();
+    if (!els.entriesScreen.hidden && NEEDED_SECTIONS.includes(viewerSection)) renderEntries();
+  }
+
+  function readNeededCache() {
+    try {
+      const cache = JSON.parse(localStorage.getItem(NEEDED_CACHE_KEY) || "{}");
+      return cache && typeof cache === "object" ? cache : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function cacheNeededBoxes(reportId, boxes) {
+    setNeededBoxes(boxes);
+    const cache = readNeededCache();
+    cache[reportId] = boxes;
+    // ids grow over time: keep the 20 newest reports
+    Object.keys(cache).sort((a, b) => b - a).slice(20).forEach((id) => delete cache[id]);
+    try { localStorage.setItem(NEEDED_CACHE_KEY, JSON.stringify(cache)); } catch (_) {}
+  }
+
+  function restoreNeededBoxes(reportId) {
+    setNeededBoxes(readNeededCache()[reportId]);
+  }
+
+  async function loadNeededBoxes() {
+    const reportId = state.reportId;
+    if (!reportId) return;
+    const seq = ++neededSeq;
+    let failed = false;
+    try {
+      const res = await fetch(`/api/reports/${reportId}/needed-boxes`, { headers: authHeaders() });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error("load failed");
+      if (state.reportId === reportId && seq === neededSeq) cacheNeededBoxes(reportId, json.boxes);
+    } catch (_) {
+      failed = true; // the cached list stays in use
+    }
+    if (state.reportId !== reportId || seq !== neededSeq || els.neededSheet.hidden) return;
+    els.neededState.textContent = failed ? "Ro'yxatni yangilab bo'lmadi. Oynani qayta oching." : "";
+    renderNeededList();
+  }
+
+  async function neededRequest(method, path, body) {
+    const reportId = state.reportId;
+    if (neededBusy || !reportId) return null;
+    neededBusy = true;
+    neededSeq += 1;
+    els.neededState.textContent = "";
+    els.neededAddBtn.disabled = true;
+    els.neededError.hidden = true;
+    try {
+      const res = await fetch(`/api/reports/${reportId}/needed-boxes${path}`, {
+        method,
+        headers: { ...authHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
+        body: body ? JSON.stringify({ init_data: inTelegram ? tg.initData : "", ...body }) : undefined,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(formatApiError(json.detail, "Saqlab bo'lmadi"));
+      neededSeq += 1;
+      if (state.reportId === reportId) cacheNeededBoxes(reportId, json.boxes);
+      return json;
+    } catch (e) {
+      els.neededError.textContent = e instanceof TypeError ? "Internet yo'q. Qayta urinib ko'ring." : e.message;
+      els.neededError.hidden = false;
+      haptic("rigid");
+      return null;
+    } finally {
+      neededBusy = false;
+      els.neededAddBtn.disabled = false;
+    }
+  }
+
+  async function addNeededBoxes() {
+    const codes = els.neededInput.value.split(/[\n,;]+/).map((c) => c.trim()).filter(Boolean);
+    if (!codes.length) {
+      els.neededError.textContent = "Karobka kodini kiriting";
+      els.neededError.hidden = false;
+      els.neededInput.focus();
+      return;
+    }
+    const json = await neededRequest("POST", "", { codes });
+    if (!json) return;
+    els.neededInput.value = "";
+    els.neededInput.focus();
+    showToast(json.added ? `${json.added} ta karobka qo'shildi` : "Bu kodlar ro'yxatda bor");
+  }
+
+  async function saveNeededEdit(box, value) {
+    if (boxKey(value) !== boxKey(box.code)) {
+      if (!(await neededRequest("PATCH", `/${box.id}`, { code: value }))) return;
+      showToast("Yangilandi ✓");
+    }
+    neededEditId = null;
+    renderNeededList();
+  }
+
+  async function deleteNeededBox(box) {
+    if (!(await confirmDialog(`"${box.code}" ro'yxatdan o'chirilsinmi?`))) return;
+    if (await neededRequest("DELETE", `/${box.id}`)) showToast("O'chirildi");
+  }
+
+  function neededIconButton(label, path, onClick) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "needed-row__btn";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.innerHTML = `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="${path}"/></svg>`;
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  function neededRow(box) {
+    const li = document.createElement("li");
+    li.className = "needed-row";
+    if (box.id === neededEditId) {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "input needed-row__input";
+      input.value = box.code;
+      input.maxLength = 40;
+      input.autocomplete = "off";
+      input.setAttribute("aria-label", "Karobka kodi");
+      const save = () => saveNeededEdit(box, input.value);
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+      li.append(
+        input,
+        neededIconButton("Saqlash", "M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z", save),
+        neededIconButton("Bekor qilish", "M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z", () => {
+          neededEditId = null;
+          renderNeededList();
+        })
+      );
+      return li;
+    }
+    const code = document.createElement("span");
+    code.className = "needed-row__code";
+    code.textContent = box.code;
+    const del = neededIconButton(`${box.code}: o'chirish`, "M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z", () => deleteNeededBox(box));
+    del.classList.add("needed-row__btn--del");
+    li.append(
+      code,
+      neededIconButton(`${box.code}: tahrirlash`, "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z", () => {
+        neededEditId = box.id;
+        renderNeededList();
+        const input = els.neededList.querySelector(".needed-row__input");
+        if (input) input.focus();
+      }),
+      del
+    );
+    return li;
+  }
+
+  function renderNeededList() {
+    // a background refresh must not wipe what is being typed in an edit row
+    const editing = els.neededList.querySelector(".needed-row__input");
+    const draft = editing && neededEditId != null ? editing.value : null;
+    const focused = !!editing && document.activeElement === editing;
+    els.neededList.innerHTML = "";
+    if (!neededBoxes.length) {
+      const empty = document.createElement("li");
+      empty.className = "needed-empty";
+      empty.textContent = "Ro'yxat bo'sh. Kod qo'shsangiz, shu karobka saqlanganda ogohlantiramiz.";
+      els.neededList.appendChild(empty);
+      return;
+    }
+    neededBoxes.forEach((box) => els.neededList.appendChild(neededRow(box)));
+    const input = els.neededList.querySelector(".needed-row__input");
+    if (input && draft != null) {
+      input.value = draft;
+      if (focused) input.focus();
+    }
+  }
+
+  function openNeededSheet() {
+    neededEditId = null;
+    els.neededInput.value = "";
+    els.neededError.hidden = true;
+    els.neededState.textContent = "Yangilanmoqda…";
+    els.neededTitle.textContent = `Kerakli karobkalar · ${state.reportName || ""}`;
+    els.neededBackdrop.hidden = false;
+    els.neededSheet.hidden = false;
+    renderNeededList();
+    syncLock();
+    syncBackButton();
+    loadNeededBoxes();
+  }
+
+  function closeNeededSheet() {
+    els.neededSheet.hidden = true;
+    els.neededBackdrop.hidden = true;
+    syncLock();
+    syncBackButton();
+  }
+
+  // Stays until dismissed: a toast would be lost under the fast-mode camera.
+  function neededBoxAlert(code) {
+    return new Promise((resolve) => {
+      const wrap = document.createElement("div");
+      wrap.className = "confirm-modal needed-alert";
+      wrap.innerHTML = `
+        <div class="confirm-modal__card" role="alertdialog" aria-modal="true" aria-labelledby="neededAlertTitle" aria-describedby="neededAlertCode">
+          <div class="confirm-modal__title" id="neededAlertTitle">Bu karobka sizga kerak edi</div>
+          <div class="needed-alert__code" id="neededAlertCode"></div>
+          <button type="button" class="confirm-modal__ok needed-alert__ok">Tushunarli</button>
+        </div>`;
+      wrap.querySelector(".needed-alert__code").textContent = code;
+      const ok = wrap.querySelector(".needed-alert__ok");
+      ok.addEventListener("click", () => {
+        wrap.remove();
+        syncLock();
+        resolve();
+      }, { once: true });
+      ok.addEventListener("keydown", (e) => { if (e.key === "Tab") e.preventDefault(); }); // the only control
+      document.body.appendChild(wrap);
+      document.body.classList.add("locked");
+      ok.focus();
+      if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("warning");
+    });
+  }
+
+  async function warnIfNeeded(section, code) {
+    if (isNeededBox(section, code)) await neededBoxAlert(boxKey(code));
+  }
+
+  els.obshiyNeededBtn.addEventListener("click", openNeededSheet);
+  els.neededAddBtn.addEventListener("click", addNeededBoxes);
+  els.neededClose.addEventListener("click", closeNeededSheet);
+  els.neededBackdrop.addEventListener("click", closeNeededSheet);
+
   // ---- Entries filter & sort state ----
   const entriesFilterState = {
     search: "",
+    exact: false, // whole code / tovar turi instead of "contains"
     datePreset: "all", // all | today | yesterday | week | custom
     dateFrom: "",
     dateTo: "",
@@ -2147,6 +2539,9 @@
 
   function matchesSearch(e, q) {
     if (!q) return true;
+    if (entriesFilterState.exact) {
+      return [e.code, e.type, e.from, e.to].some((v) => v != null && String(v).trim().toLowerCase() === q);
+    }
     if (e.code && String(e.code).toLowerCase().includes(q)) return true;
     if (e.type && String(e.type).toLowerCase().includes(q)) return true;
     if (e.from && String(e.from).toLowerCase().includes(q)) return true;
@@ -2245,8 +2640,15 @@
     }
   }
 
+  function setEntriesExact(on) {
+    entriesFilterState.exact = on;
+    els.entriesExactBtn.classList.toggle("is-active", on);
+    els.entriesExactBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+
   function resetEntriesFilters(skipRender) {
     entriesFilterState.search = "";
+    setEntriesExact(false);
     entriesFilterState.datePreset = "all";
     entriesFilterState.dateFrom = "";
     entriesFilterState.dateTo = "";
@@ -2600,6 +3002,12 @@
               ? "yuborilmagan"
               : "";
     foot.append(thumbs);
+    if (isNeededBox(viewerSection, e.code)) {
+      const neededBadge = document.createElement("span");
+      neededBadge.className = "entry-status entry-status--needed";
+      neededBadge.textContent = "Kerakli";
+      badges.appendChild(neededBadge);
+    }
     if (e.editedAt) {
       const editedBadge = document.createElement("span");
       editedBadge.className = "entry-status entry-status--edited";
@@ -4687,6 +5095,12 @@
       renderEntries();
     });
   }
+  els.entriesExactBtn.addEventListener("click", () => {
+    setEntriesExact(!entriesFilterState.exact);
+    haptic("select");
+    entriesPage = 0;
+    renderEntries();
+  });
   if (els.entriesSearchClear) {
     els.entriesSearchClear.addEventListener("click", () => {
       entriesFilterState.search = "";
@@ -5463,7 +5877,8 @@
       return;
     }
     if (e.key !== "Escape") return;
-    if (!els.lightbox.hidden) closeLightbox();
+    if (document.querySelector(".needed-alert__ok") || !els.neededSheet.hidden) onBack();
+    else if (!els.lightbox.hidden) closeLightbox();
     else if (!els.camModal.hidden) closeCamera();
     else if (!els.entryActSheet.hidden) closeEntryActions();
     else if (!els.nameSheet.hidden) closeNameSheet();
@@ -6283,6 +6698,8 @@
   if (els.passkeyLoginBtn) els.passkeyLoginBtn.addEventListener("click", loginWithPasskey);
   if (els.passkeyAddBtn) els.passkeyAddBtn.addEventListener("click", registerPasskey);
   window.addEventListener("hashchange", () => {
+    const neededOk = document.querySelector(".needed-alert__ok");
+    if (neededOk) neededOk.click();
     if (routeRestoring) return;
     if (parseRoute().kind === "reports") {
       showHome();
