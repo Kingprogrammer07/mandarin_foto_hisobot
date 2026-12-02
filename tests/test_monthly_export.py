@@ -62,13 +62,13 @@ async def _sheet_totals(rid: int) -> dict[str, tuple[float, float]]:
     out = {}
     for row in range(4, ws.max_row + 1):
         label = str(ws.cell(row, 2).value or "").strip().lower()
-        if label:
+        if label and label != "top":  # always 0 in the sheet, checked separately
             out[label] = (_evaluate(ws, f"C{row}"), _evaluate(ws, f"E{row}"))
     return out
 
 
 def _assert_same(actual: dict, expected: dict) -> None:
-    for key in set(actual) | set(expected):
+    for key in (set(actual) | set(expected)) - {"top"}:
         a, e = actual.get(key, (0, 0)), expected.get(key, (0, 0))
         assert a == pytest.approx(e, abs=0.001), key
 
@@ -76,6 +76,9 @@ def _assert_same(actual: dict, expected: dict) -> None:
 async def _full_report(name: str, when: datetime) -> int:
     rid = await _report(name, when)
     await _bizda(rid, 300, 12.5)
+    await db.add_obshiy(rid, "t", "top", "T1", 60, 0, 60, 1, 2)
+    await db.add_obshiy(rid, "t", "topchiqgan", "T1", 10, 0, 10, 1)
+    await db.add_obshiy(rid, "t", "chiqgan", "K1", 4, 0, 4, 1)
     for cargo, kg in (("AKB", 41.3), ("XABIB", 20), ("X637", 10), ("X657", 5.5), ("IZI", 30),
                       ("TRITON", 12), ("UZTEZ", 3.2), ("ONEWAY", 7), ("XON CARGO", 9), ("TOP", 4)):
         await _reys(rid, cargo, kg)
@@ -91,6 +94,7 @@ async def test_report_totals_match_umumiy_sheet(isolated_db):
     rid = await _full_report("Full", datetime(2026, 11, 5, tzinfo=TZ))
     totals = await monthly_export.report_totals(rid)
     _assert_same(totals, await _sheet_totals(rid))
+    assert totals["top"] == pytest.approx((54, 57))  # 60 - 10 + 4, then kg_fix +3
     assert "yangi" not in totals  # an empty custom cargo has no row in the sheet
 
 
@@ -129,6 +133,7 @@ async def test_month_excel_sums_reports(isolated_db):
     sheets = [await _sheet_totals(rid) for rid in (a, b)]
     expected = {k: (sum(s[k][0] for s in sheets), sum(s[k][1] for s in sheets)) for k in sheets[0]}
     _assert_same(rows, expected)
+    assert rows["top"] == pytest.approx((108, 114))
     assert "navo" not in rows and "karobka" not in rows
 
     assert ws.cell(last, 1).value == "JAMI"

@@ -616,7 +616,7 @@ reys_hisoboti_v2/
 ### FF. Oylik Excel va Windows Uslubidagi Arxiv Papkalari (2026-12-02)
 - **Talab**: oy papkasidan va barcha oylar bo'yicha bitta Excel yuklash; har kargo alohida qatorda, toza ves (C) va karobka plus (E) jami. Arxiv Windows desktopdagi papkalardek ko'rinsin.
 - **Backend** (`app/monthly_export.py`, `GET /api/export/monthly?month=YYYY-MM|all`):
-  - `report_totals(report_id)` — bitta reysning Umumiy hisobot varag'idagi C va E ustunlari. `calculate_report_metrics` og'irliklariga tayanadi, farqlarni varaqqa moslaydi: X-kod `kg_fix` lari xabibga, TOP C = 0, bo'sh custom kargo chiqmaydi, H3 = C3/G3 (G3 manfiy bo'lsa ham).
+  - `report_totals(report_id)` — bitta reysning Umumiy hisobot varag'idagi C va E ustunlari. `calculate_report_metrics` og'irliklariga tayanadi, farqlarni varaqqa moslaydi: X-kod `kg_fix` lari xabibga, bo'sh custom kargo chiqmaydi, H3 = C3/G3 (G3 manfiy bo'lsa ham). Istisno — TOP: varaqda doim 0, shuning uchun Obshiy ves `top_total` idan (`metrics["top"]`) olinadi va JAMI ga kiradi.
   - `build_month_excel` / `build_all_months_excel`; noto'g'ri oy → 400, reys yo'q → 404, limit 10/daqiqa.
   - Oy Toshkent vaqti (UTC+5) bo'yicha; faqat faol reyslar; "oxirgi 3 ta" ham kiradi.
   - `karobka` va nol qatorlar chiqmaydi. DB migratsiyasi yo'q, `build_umumiy_excel` o'zgarmagan.

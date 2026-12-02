@@ -4,6 +4,8 @@ For each cargo two numbers are summed, exactly as they appear in the per-report
 "Umumiy hisobot" sheet (`excel_export.build_umumiy_excel`):
 - Toza ves     — column C (weight)
 - Karobka plus — column E (weight + distributed box weight + kg_fix)
+TOP is the exception: the sheet always shows 0 there, so it is taken from the
+Obshiy ves "top" total, like the cross-report filter and the Word report.
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ CARGO_ORDER = (
     "redwing", "triton", "top", "uzt",
 )
 # Not boxed-weight cargos in the sheet (D is empty), and non-cargo metric keys.
-NON_DISTRIBUTED = frozenset({"izi", "triton", "top"})
+NON_DISTRIBUTED = frozenset({"izi", "triton"})
 NON_CARGO_KEYS = frozenset({"karobka", "top", "bizda", "_h3"})
 
 _MONTH_RE = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
@@ -67,14 +69,13 @@ async def _reports_by_month() -> dict[str, list[int]]:
 
 
 async def report_totals(report_id: int) -> Totals:
-    """Columns C and E of one report's "Umumiy hisobot" sheet, per cargo."""
+    """Columns C and E of one report's "Umumiy hisobot" sheet, per cargo, plus TOP."""
     metrics = await excel_export.calculate_report_metrics(report_id)
     # Raw x-codes (x637, …) have their own metric but are part of `xabib` here.
     weights = {
         key: m["weight"] for key, m in metrics.items()
         if key not in NON_CARGO_KEYS and db.normalize_type_key(key) == key
     }
-    weights["top"] = 0.0  # the sheet always writes 0 in the TOP row
 
     box_total = metrics["karobka"]["weight"] if "karobka" in metrics else 0.0
     clean_total = sum(w for key, w in weights.items() if key not in NON_DISTRIBUTED)
@@ -91,6 +92,7 @@ async def report_totals(report_id: int) -> Totals:
             continue  # the sheet has no row for an empty custom cargo
         box = 0.0 if key in NON_DISTRIBUTED else weight * box_per_kg
         totals[key] = (weight, weight + box + fixes.get(key, 0.0))
+    totals["top"] = (metrics["top"]["weight"], metrics["top"]["total"])
     return totals
 
 
