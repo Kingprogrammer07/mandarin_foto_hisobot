@@ -10,9 +10,9 @@ Bu loyiha yuk tashuvchilar va omborlar uchun xizmat qiladigan **"Reys hisoboti" 
 1. **Telegram Bot (aiogram 3)** — faqat ruxsat berilgan adminlar (`ADMIN_IDS`) uchun ishlaydi, Mini App ochish tugmasini beradi.
 2. **Telegram Mini App (WebApp)** — vanilla JavaScript (build-step yo'q), mobil qurilmalarga moslangan, kutilmagan uzilishlarda oflayn ishlash uchun `IndexedDB` ga asoslangan outbox mexanizmiga ega.
 3. **Brauzer kirish** — username va 4 xonali PIN yoki WebAuthn (Passkeys) orqali Telegramsiz ham kompyuter/brauzerdan foydalanish imkoniyati.
-4. **Cloudflare R2 / S3 Storage** — yuk rasmlarini server diskiga emas, bulutli obyektlar omboriga (R2) xavfsiz va tejamkor saqlaydi (lokal fallback bilan).
+4. **Cloudflare R2 / S3 Storage** — yuk rasmlarini bulutli obyektlar omboriga (R2) yuklaydi; SQLite BLOB va lokal disk nusxasi ham doim yoziladi.
 5. **Durable Telegram Forwarding (Outbox)** — kiritilgan yuklarni tegishli Telegram kanallariga rasmlari va hisob-kitob matni bilan jo'natadi.
-6. **Excel Eksport** — Kargolarga tarqatish (`shablon.xlsx`), Obshiy ves (`obshiy_ves_shablon.xlsx`) va Umumiy hisobot (`umumiy_hisobot_shabloni.xlsx`) larni jonli formulalar bilan generatsiya qiladi.
+6. **Excel va Word Eksport** — Kargolarga tarqatish (`shablon.xlsx`), Obshiy ves (`obshiy_ves_shablon.xlsx`) va Umumiy hisobot (`umumiy_hisobot_shabloni.xlsx`) larni jonli formulalar bilan, shuningdek ko'p reysli filtr Excelini va maxsus reys Word (`.docx`) hisobotini generatsiya qiladi.
 
 ---
 
@@ -26,7 +26,9 @@ reys_hisoboti_v2/
 │   ├── bot.py               # aiogram 3 bot (IsAdmin filtri, WebAppInfo tugmasi)
 │   ├── config.py            # .env o'qish, sozlamalar va kanallar xaritasi
 │   ├── db.py                # Asinxron SQLite (aiosqlite) orqali hisobotlar va balans
-│   ├── excel_export.py      # openpyxl asosidagi 3 xil Excel eksport generatori
+│   ├── excel_export.py      # Excel (kargo, obshiy, umumiy, filtr) va Word (docx) eksport
+│   ├── monthly_export.py    # Oylik va barcha oylar Excel (kargo bo'yicha C va E yig'indisi)
+│   ├── images.py            # Rasmlarni WebP ga o'tkazish (Pillow, pillow_heif)
 │   ├── outbox.py            # Telegram kanallariga jo'natuvchi navbat va worker
 │   ├── passkeys.py          # WebAuthn passkeys (data/passkeys.json)
 │   ├── passwords.py         # PBKDF2-HMAC-SHA256 parol xeshlash
@@ -37,8 +39,11 @@ reys_hisoboti_v2/
 │   └── storage_migrate.py   # Lokal rasmlarni R2 ga xavfsiz ko'chirish vositasi (Zero Data Loss)
 ├── tests/                   # Pytest avtomatlashtirilgan testlar to'plami
 │   ├── test_db_and_storage.py
+│   ├── test_entries_data.py
 │   ├── test_migrate.py
-│   └── test_server_api.py
+│   ├── test_monthly_export.py
+│   ├── test_server_api.py
+│   └── test_webp_conversion.py
 ├── assets/                  # Excel shablonlari (.xlsx)
 ├── webapp/                  # Mini App frontend (Vanilla HTML, CSS, JS)
 │   ├── css/styles.css       # Dizayn va mavzular (Light/Dark/Auto)
@@ -92,13 +97,15 @@ reys_hisoboti_v2/
 
 
 ### C. Ma'lumotlar Modeli va Balans Qoidalari (`app/db.py`)
-- **`reports`**: Maksimal 25 ta hisobot (`MAX_REPORTS = 25`). Yangi hisobot 25 tadan oshsa, eng eskisi qattiq tozalanadi (`_prune`).
+- **`reports`**: Maksimal 200 ta faol hisobot (`MAX_REPORTS`, env orqali sozlanadi). Limitdan oshsa, eng eskisi yozuvlari va rasmlari (R2 bilan) qo'shilib qattiq o'chiriladi (`_prune`).
 - **`inventory`**: `(report_id, tovar_turi) -> weight`.
-- **`activity`**: Yozuvlar logi (`reys`, `adjust`, `top`, `topchiqgan`, `bizda`, `chiqgan`).
+- **`activity`**: Yozuvlar logi (`reys`, `adjust`, `top`, `topchiqgan`, `bizda`, `chiqgan`, `kg_fix`).
+- **`send_queue`**: holatlar — `pending`, `sent`, `canceled`.
+- **`app_settings`**: kalit/qiymat sozlamalari (`last_filter_channel`).
 - **Balans qoidasi**:
   - `reys`: Sof vazn $\text{net} = \text{weight} - \text{coefficient}$. Faqat `net` inventarga qo'shiladi.
   - `adjust`: Bir tovar turidan boshqasiga vazn ko'chiradi. Agar qoldiq yetmasa `InsufficientStock` (409) beradi.
-  - **Obshiy ves harakatlari inventarga ta'sir qilmaydi**: `coefficient = 0`, `net = weight` bo'ladi, koeffitsient esa `box_weight` ustunida saqlanadi.
+  - **Obshiy ves harakatlari inventarga ta'sir qilmaydi**: `coefficient = 0`, `net = weight` bo'ladi, koeffitsient esa `box_weight` ustunida saqlanadi. `kg_fix` ham inventarga tegmaydi (V bo'limiga qarang).
 
 ### D. Outbox va Kanallar (`app/outbox.py`)
 - Harakatlar bo'yicha Telegram kanallari:
@@ -108,12 +115,17 @@ reys_hisoboti_v2/
   - `chiqgan` $\rightarrow$ `BOT_BIZDAN_CHIQGAN_CHANNEL_ID`
   - `reys` va `adjust` $\rightarrow$ `BOT_KARGOLARGA_TARQATISH_CHANNEL_ID`
 - Xatolik yuz berganda qayta urinish zinapoyasi: `[5, 15, 30, 60, 120, 300, 600, 900]` soniya.
+- Haqiqiy jo'natishni faqat jarayon ichidagi worker bajaradi; Redis/`arq` (agar `REDIS_URL` bo'lsa) faqat qo'shimcha uyg'otish signali.
+- `POST /api/send-filtered` `send_queue` dan o'tmaydi: xotiradagi fon vazifasi, restartda davom etmaydi (har yozuvga 3 urinish).
 
 ### E. Avtomatlashtirilgan Testlar (`tests/`)
 - Loyihada to'liq regressiya va integratsiya testlari mavjud (`python -m pytest`).
+- **DIQQAT**: testlarda baza izolyatsiyasi yo'q — ular haqiqiy `data/reys.db` va `data/photos/` ga yozadi va `_prune` ni ishga tushirishi mumkin. Ishlab chiqarish papkasida yurgizilmaydi; alohida klonda yurgiziladi.
 - `test_db_and_storage.py` — Baza yaratilishi, balans hisoblash, tovarlararo ko'chirish (`adjust`), R2 storage va lokal fallback sinovlari.
 - `test_migrate.py` — R2 xavfsiz migratsiyasi, ma'lumotlar saqlanishi va unmigrated rasmlar tekshiruvi.
-- `test_server_api.py` — FastAPI marshrutlari, rasmli multipart yuborish, Excel eksporti va xavfsizlik (CSRF/Origin) sinovlari.
+- `test_server_api.py` — FastAPI marshrutlari, rasmli multipart yuborish, Excel/DOCX eksporti va xavfsizlik (CSRF/Origin) sinovlari.
+- `test_entries_data.py` — yozuvlar ro'yxati ma'lumotlari; `test_webp_conversion.py` — WebP konvertatsiya sinovlari.
+- `test_monthly_export.py` — oylik Excel; yagona izolyatsiyalangan fayl (vaqtinchalik baza ishlatadi).
 
 ### F. Ishlash Unumdorligi (Performance Tuning)
 - SQLite PRAGMAlari: `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`, `cache_size=-64000`, `temp_store=MEMORY`.
@@ -226,6 +238,7 @@ reys_hisoboti_v2/
   - Foydalanuvchi nom yozishi bilan reyslar ro'yxati jonli ravishda filtrlanadi va topilganlar soni (`N ta hisobot topildi`) ko'rsatiladi. Tozalash tugmasi (`&times;`) mavjud.
 
 ### N. Hisobotlar Oynasida Ko'p Reysli Filtr va Excel Eksport (Oktyabr 2026)
+> **Qisman eskirgan**: Excel ichidagi rasmlar ("Rasmlarni ham tortish", Col E+) P bo'limida bekor qilingan. Hozir Excel faqat 4 ustun.
 - **Bosh ekrandagi Filtr interfeysi (`#/reports`)**:
   - `#homeScreen` da "Yangi hisobot qo'shish" yonida zamonaviy `#homeFilterBtn` filtr tugmasi joylashtirildi.
   - Bosilganda qulay pastki panel (`#reportsFilterSheet`) ochiladi:
@@ -278,7 +291,7 @@ reys_hisoboti_v2/
   - `#reportsFilterSheet` da eski rasmlar checkboxi o'rniga `#filterChannelInput` kiritish maydoni.
   - Pastda ikkita alohida boshqaruv tugmasi: `#filterDownloadBtn` ("Excel yuklab olish") va `#filterSendBtn` (Telegram ko'k rangida "Telegramga yuborish").
   - Kesh yangilanishi: `?v=tgchannel1`.
-- **Top Tovar Turi Maxsus Mantiqi ("Bizda qoladigan"dan olish)**:
+- **Top Tovar Turi Maxsus Mantiqi ("Bizda qoladigan"dan olish)** — **ESKIRGAN, EE bo'limi bilan almashtirilgan** (hozir og'irlik `top_total` dan, rasmlar `action == 'top'` dan olinadi):
   - Tovar turi `top` tanlanganda og'irlik `inventory` dan emas (u yerda doim 0), balki Obshiy ves ichidagi "bizda qoladigan" sheetining yakuniy jami og'irligi (`bizda_total`) dan olinadi (`metrics["top"]`).
   - Telegramga yuborishda `tovar_turi == 'top'` bo'lganda `action in ('bizda', 'top')` bo'lgan barcha Obshiy ves yozuvlari avtomatik tanlanadi va fotosuratlari bilan kanalga yuboriladi.
 
@@ -297,8 +310,8 @@ reys_hisoboti_v2/
     2. **"Kg to'g'rilash" (`#kgFixSheet`)**:
        - Tanlangan reysdagi istalgan tovar turiga to'g'ridan-to'g'ri `+` yoki `-` kg (masalan `+6` yoki `-2.5`) qo'shish yoki ayirish imkonini beradi.
        - Sababi/izoh kiritish maydoni (`note`).
-       - Baza darajasida (`db.fix_report_kg`): `inventory` jadvalidagi qoldiq hisob-kitob qilinadi, `activity` jadvaliga `action = 'kg_fix'`, `weight = delta`, `net = delta`, `actor = identity`, `note = note` ko'rinishida audit qaydi yoziladi.
-       - Foydalanuvchi kim qilganini aniq ko'rishi uchun: Faoliyat (Activity) tarixida `Kg to'g'rilash: {tovar} ({+6/-2.5} kg) | Admin: {actor} · {izoh}` ko'rinishida aniq audit ko'rsatiladi.
+       - Baza darajasida (`db.fix_report_kg`): `inventory` ga tegilmaydi (V bo'limiga qarang), `activity` jadvaliga `action = 'kg_fix'`, `weight = delta`, `net = delta`, `actor = identity`, `note = note` ko'rinishida audit qaydi yoziladi.
+       - Foydalanuvchi kim qilganini aniq ko'rishi uchun: Faoliyat (Activity) tarixida `Kg to'g'rilash: {tovar} ({+6/-2.5} kg) | Admin: {actor} · {izoh}` ko'rinishida aniq audit ko'rsatiladi. `GET /api/activity` faqat so'rov yuborgan adminning o'z yozuvlarini qaytaradi.
 - **Backend API**:
   - `POST /api/reports/{report_id}/special-name` (JSON: `{ special_name }`).
   - `POST /api/reports/{report_id}/adjust-kg` (JSON: `{ tovar_turi, weight, note }`).
@@ -553,6 +566,7 @@ reys_hisoboti_v2/
     - `api/entries` va query param `init_data` orqali rasm olish to'liq tekshirildi. Barcha 22 ta avtomatlashtirilgan test 100% muvaffaqiyatli o'tdi.
 
 ### DD. Bosh Sahifada (#/reports) Arxivni Oyma-oy Papkalar (Monthly Folders) Bo'yicha Tashkil Qilish va Tugmalar Ustma-ust Tushishini Tuzatish (2026-10-17)
+> **Qisman eskirgan**: akkordeon ko'rinishi va `reys_open_archive_months` xotirasi FF bo'limida papka to'ri bilan almashtirilgan.
 - **Talab & Maqsad**:
   - `#/reports` bosh sahifasida oxirgi 3 ta hisobotdan tashqari barcha eski hisobotlar (4-dan 200 tagacha) ilgari bitta uzun tekis ro'yxat sifatida ochilar edi.
   - Foydalanuvchi talabi: Arxivni yillar va oylar bo'yicha papkalarga (folders) bo'lish, masalan, Sentabr 2026, Avgust 2026 papkalari bo'lishi va ichiga kirilganda o'sha oydagi reyslar turishi.
@@ -599,10 +613,24 @@ reys_hisoboti_v2/
 
 ---
 
+### FF. Oylik Excel va Windows Uslubidagi Arxiv Papkalari (2026-12-02)
+- **Talab**: oy papkasidan va barcha oylar bo'yicha bitta Excel yuklash; har kargo alohida qatorda, toza ves (C) va karobka plus (E) jami. Arxiv Windows desktopdagi papkalardek ko'rinsin.
+- **Backend** (`app/monthly_export.py`, `GET /api/export/monthly?month=YYYY-MM|all`):
+  - `report_totals(report_id)` — bitta reysning Umumiy hisobot varag'idagi C va E ustunlari. `calculate_report_metrics` og'irliklariga tayanadi, farqlarni varaqqa moslaydi: X-kod `kg_fix` lari xabibga, TOP C = 0, bo'sh custom kargo chiqmaydi, H3 = C3/G3 (G3 manfiy bo'lsa ham).
+  - `build_month_excel` / `build_all_months_excel`; noto'g'ri oy → 400, reys yo'q → 404, limit 10/daqiqa.
+  - Oy Toshkent vaqti (UTC+5) bo'yicha; faqat faol reyslar; "oxirgi 3 ta" ham kiradi.
+  - `karobka` va nol qatorlar chiqmaydi. DB migratsiyasi yo'q, `build_umumiy_excel` o'zgarmagan.
+  - Obshiy vesi hali kiritilmagan reysda MANDARIN (qoldiq formula) manfiy chiqadi — Umumiy hisobotdagidek, oylik jamiga ham shunday kiradi.
+- **Frontend**: `monthFolderTile`, `monthFolderView`, `monthlyExcelButton`, `downloadMonthlyExcel`; CSS `.folder-grid`, `.folder-tile`, `.folder-view`, `.archive-xls`. Aktivlar `?v=monthlyexcel1`.
+- **Tezlik** (lokal o'lchov, 320 yozuvdan): 47 reys ~1 s, 200 reys ~4 s.
+- **Testlar**: `tests/test_monthly_export.py` varaq bilan tenglikni tekshiradi (to'liqsiz reyslar bilan).
+
+---
+
 ## 4. Yangilanishlar Bo'yicha Qat'iy Qoidalar
 
 1. Har qanday yangi endpoint yoki xususiyat qo'shilganda `HANDOFF.md`, `AGENTS.md` va `CLAUDE.md` birgalikda yangilanadi.
-2. Har bir o'zgarishdan so'ng `python -m pytest` orqali barcha testlar muvaffaqiyatli o'tishi tekshiriladi.
+2. Har bir o'zgarishdan so'ng `python -m pytest` orqali barcha testlar muvaffaqiyatli o'tishi tekshiriladi (real baza turgan papkada emas, alohida klonda).
 3. Hech qachon foydalanuvchi ma'lumotlari yoki eski migratsiyalar o'chirilmasligi lozim (har doim additiv o'zgarishlar).
 4. Yangi parametrlar kiritilganda `.env.example` da namunasi ko'rsatilishi va lokal fallback ta'minlanishi shart.
 

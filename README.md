@@ -40,7 +40,8 @@ Required in `.env`:
 
 Optional: `ADMIN_CREDENTIALS` (browser login), the five
 `BOT_*_CHANNEL_ID` values (channel forwarding — empty disables it), `HOST`/`PORT`,
-`TRUSTED_PROXIES`, `INITDATA_MAX_AGE`, `SESSION_TTL`. See `.env.example`.
+`TRUSTED_PROXIES`, `INITDATA_MAX_AGE`, `SESSION_TTL`, `MAX_REPORTS`, `R2_*` (photo
+storage; local disk when empty), `REDIS_URL`. See `.env.example`.
 
 Browser login accounts are generated one at a time:
 
@@ -80,24 +81,28 @@ Excel templates live in `assets/`.
 
 ## What the app does
 
-The home screen lists **reports** — named containers, newest 25 kept. Opening one
+The home screen lists **reports** — named containers, newest 200 kept (`MAX_REPORTS`). Opening one
 gives two sections:
 
 **Obshiy ves** — four subsections (`Top`, `Topdan chiqgan`, `Bizda qoladigan`,
 `Bizdan chiqgan`) sharing one form: photos + karobka kodi + weight. These rows are
 recorded and exported but do not move the inventory balance.
 
-**Kargolarga tarqatish** — two tabs:
+**Kargolarga tarqatish** — three tabs:
 
 - *Reys hisoboti* — up to 10 photos, searchable tovar turi (custom types can be
   added), coefficient (`Ayirilmasin`, fixed chips, or a custom number), weight.
   Saving adds `weight − coefficient` to that type's balance.
 - *Adashgan yuklar* — moves weight from one type to another; rejected if the
   source balance is short.
+- *Ombor holati* — current balance and box count per tovar turi.
 
 Saved rows are listed under **Yuklanganlar** (editable, deletable, re-sendable to
 the channel), and **Faolligim** shows a per-report, date-filtered activity log.
-Each section has an Excel export; the home screen exports the per-report summary.
+Each section has an Excel export; the home screen exports the per-report summary,
+a Word (`.docx`) report for reports with a special name, and a cross-report Excel
+filtered by tovar turi (also sendable to a Telegram channel). Archive folders export
+per-cargo totals for one month or for all months.
 
 ## Security
 

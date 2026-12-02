@@ -27,6 +27,11 @@ python -m app.passwords <username>   # print an ADMIN_CREDENTIALS line for .env
 python -m pytest               # run automated test suite (tests/)
 ```
 
+> The tests have no DB isolation: they create reports and entries in the real
+> `data/reys.db` (and photo files in `data/photos/`), and `create_report` can
+> trigger `_prune`. Never run them in the production checkout; run them in a
+> separate clone.
+
 ```bash
 python -m app.storage_migrate [--dry-run]   # safely migrate local photos to Cloudflare R2
 ```
@@ -41,8 +46,8 @@ at startup, so `.env` must be filled even there.
 
 - `app/__main__.py` — `asyncio.gather(server.serve(), dp.start_polling(...))`.
   `handle_signals=False` on the bot so uvicorn owns signal handling. Hands the
-  bot to `outbox.set_bot()`; the worker itself is started by the FastAPI startup
-  event, so it exists even under bare `uvicorn app.server:app` (it idles with no
+  bot to `outbox.set_bot()`; the worker itself is started by the FastAPI
+  `lifespan` handler, so it exists even under bare `uvicorn app.server:app` (it idles with no
   bot).
 - `app/bot.py` — aiogram Dispatcher. `IsAdmin` gates every handler; `/start` (and
   any admin message) returns an inline `WebAppInfo(url=WEBAPP_URL)` button.
@@ -57,27 +62,30 @@ at startup, so `.env` must be filled even there.
 
 Completely asynchronous via `aiosqlite` with connection management behind an `asyncio.Lock` for single-writer serialization — non-blocking for FastAPI event loop.
 
-- `reports` — named containers. `MAX_REPORTS = 25`; `create_report` hard-deletes
-  the oldest beyond that (`_prune`, cascading into activity/inventory/photos/
-  send_queue). `delete_report` is a **soft** delete (`deleted_at`) — the frontend
+- `reports` — named containers. `MAX_REPORTS` defaults to 200 (env); `create_report`
+  hard-deletes the oldest active reports beyond that (`_prune`, cascading into
+  activity/inventory/photos/send_queue and the R2 objects). `special_name` is the
+  optional VIP badge. `delete_report` is a **soft** delete (`deleted_at`) — the frontend
   calls it "archive".
 - `inventory` — running balance per `(report_id, tovar_turi)`. Every new report
   starts every known type at 0.
 - `activity` — one row per entry, `action` ∈ `reys | adjust | top | topchiqgan |
-  bizda | chiqgan`. Soft-deleted (`deleted_at`), edit-stamped (`edited_at`).
+  bizda | chiqgan | kg_fix`. Soft-deleted (`deleted_at`), edit-stamped (`edited_at`).
 - `custom_types` — user-added tovar turlari on top of `DEFAULT_TYPES`
   (soft-deleted). `DEFAULT_TYPES` is duplicated in `webapp/js/app.js` — change
   both.
 - `entry_photos` — photo bytes as BLOB **and** on disk (`data/photos/<entry_id>/
   <idx>`), plus `r2_key`, `r2_url` (Cloudflare R2) and Telegram `file_id`/`message_id`
   once forwarded.
-- `send_queue` — durable outbox (`pending | sent | failed`, attempts, `next_at`).
+- `send_queue` — durable outbox (`pending | sent | canceled`, attempts, `next_at`,
+  `last_error`). Soft-deleting an entry or report cancels its pending sends.
+- `app_settings` — key/value store (currently `last_filter_channel`).
 - `schema_migrations` — names of applied one-off **data** migrations.
 
 Balance rules: `reys` adds `net = weight − coefficient`. `adjust` moves weight
 between two types and raises `InsufficientStock` (→ 409) if the source is short.
 **Obshiy-ves actions (`top`/`topchiqgan`/`bizda`/`chiqgan`) never touch
-inventory** — they are log rows feeding the Excel exports and channel sends;
+inventory** (neither does `kg_fix`) — they are log rows feeding the Excel exports and channel sends;
 `add_obshiy` forces `coefficient = 0`, `net = weight`, and stashes any submitted
 coefficient in `box_weight`.
 
@@ -91,7 +99,8 @@ Cargo/photo data must never disappear silently — keep that property.
 Async S3/Cloudflare R2 integration via `aioboto3`. Uploads photos to R2 bucket
 with clean hierarchical folder keys (`{action}/report_{report_id}/{entry_id}/{idx}.webp`),
 e.g. `top/report_44/5915/0.webp` or `reys/report_44/5916/0.webp`.
-Direct public CDN URLs are stored if `R2_PUBLIC_URL` is configured.
+Direct public CDN URLs are stored if `R2_PUBLIC_DOMAIN` (alias: `R2_PUBLIC_URL`) is configured.
+The SQLite BLOB and the disk copy are written in every case, R2 or not.
 If direct CDN is used, standard R2 CORS (`GET`/`HEAD`) should be allowed on the bucket.
 **Transparent local fallback**: If `R2_*` credentials are empty or unconfigured,
 automatically falls back to storing photos on local disk (`data/photos/<entry_id>/<idx>`).
@@ -101,9 +110,11 @@ via R2 `head_object` before updating SQLite, preserving local copies and BLOBs.
 ### Task Queue & Outbox (`app/queue.py`, `app/outbox.py`)
 
 Telegram sends are enqueued in SQLite `send_queue` and dispatched via `queue.dispatch_send()`.
-- If `REDIS_URL` is set, dispatches tasks through `arq` / Redis.
-- If Redis is unconfigured or unreachable, transparently falls back to the in-process
-  `asyncio` outbox worker (`outbox.notify()`).
+- The in-process `asyncio` outbox worker is always poked (`outbox.notify()`) and is the
+  only code that actually sends.
+- If `REDIS_URL` is set, a job is additionally enqueued through `arq` / Redis; the arq
+  tasks themselves only call `outbox.notify()` in their own process. Redis being
+  unconfigured or unreachable changes nothing else.
 
 ### API (`app/server.py`)
 
@@ -111,8 +122,9 @@ Serves `webapp/` (`/` → index, `/css`, `/js`) plus:
 
 - Auth — `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`,
   `POST /api/webauthn/{register,auth}/{begin,complete}`.
-- Reports — `GET|POST /api/reports`, `DELETE /api/reports/{id}`,
-  `POST /api/reports/{id}/zero-top-coefficients`.
+- Reports — `GET|POST /api/reports`, `PATCH|DELETE /api/reports/{id}`,
+  `POST /api/reports/{id}/{zero-top-coefficients,special-name,adjust-kg}`,
+  `GET /api/reports/{id}/special-text` (alias `/api/export/docx-text`).
 - Types — `GET|POST /api/types`, `DELETE /api/types/{name}`.
 - Entries (all multipart, all return `entry_id`, all `report_id`-scoped) —
   `POST|PUT /api/report`, `POST|PUT /api/adjust`, `POST|PUT /api/obshiy`,
@@ -120,9 +132,13 @@ Serves `webapp/` (`/` → index, `/css`, `/js`) plus:
   atomically in `db.py` and 409 if a balance would go negative.
 - Reads — `GET /api/entries`, `/api/entries/status`, `/api/inventory`,
   `/api/activity`, `/api/entry/{id}/photo/{idx}`, `/healthz`.
-- Excel — `GET /api/export/{kargo,obshiy,summary}` (streamed `.xlsx`).
+- Exports — `GET /api/export/{kargo,obshiy,summary}` (streamed `.xlsx`),
+  `GET /api/export/docx` (`.docx`), `GET|POST /api/export/filtered` (cross-report `.xlsx`),
+  `GET /api/export/monthly?month=YYYY-MM|all` (per-cargo monthly totals).
 - Sending — `POST /api/send-bulk` (`mode: unsent|sent`, or an explicit
-  `entry_ids` list) enqueues into `send_queue` and pokes `outbox.notify()`.
+  `entry_ids` list) enqueues into `send_queue` and calls `queue.dispatch_send()`.
+  `POST /api/send-filtered` bypasses `send_queue`: an in-memory background task that
+  does not survive a restart (3 attempts per entry).
 
 Cross-cutting: a body-size middleware rejects oversized uploads before FastAPI
 spools them; `_rate_ok` is a fixed-window per-IP limiter; `_client_ip` honors
@@ -158,7 +174,9 @@ missing channel id for an action raises → the job just keeps retrying.
 `build_kargo_excel` / `build_obshiy_excel` / `build_umumiy_excel` fill the
 openpyxl templates in `assets/` (`shablon.xlsx`, `obshiy_ves_shablon.xlsx`,
 `umumiy_hisobot_shabloni.xlsx`; a `BASE_DIR` copy is accepted as a legacy
-fallback). Cells are written as **live formulas** (`=12.5-0.94+3`) whenever an
+fallback). `build_filtered_cross_report_excel` and `build_special_docx` need no template;
+both use `calculate_report_metrics` (the filter recomputes pure `xabib` from raw inventory).
+In the kargo sheet, cells are written as **live formulas** (`=12.5-0.94+3`) whenever an
 entry carries a coefficient or a later adjust touched it, so the sheet shows the
 arithmetic, not just the total. Filenames embed the report name and are
 sanitized for Windows.
@@ -179,13 +197,13 @@ Saving is a `FormData` POST carrying `tg.initData`.
   the API (`authenticate_admin`). Changing the rule means changing both.
 - The frontend cannot use `tg.sendData()` (4 KB limit, no files) — photos go via
   `fetch`, which is why initData travels in the form body (or the
-  `X-Telegram-Init-Data` header on GETs).
+  `X-Telegram-Init-Data` header on GETs, or the `init_data` query parameter for `<img>` URLs).
 - `WEBAPP_URL` must be **https** or Telegram refuses to open the Mini App; for
   local dev use a tunnel (cloudflared/ngrok).
 - Upload caps are server-side in `server.py`: `MAX_PHOTOS`, `MAX_PHOTO_BYTES`,
   `MAX_TOTAL_BYTES`, `MAX_BODY_BYTES`. The `app.js` cap is convenience only and
   is not trusted.
-- `require_config()` runs at startup (also via the FastAPI startup event, so
+- `require_config()` runs at startup (also via the FastAPI `lifespan` handler, so
   `uvicorn app.server:app` can't skip it) and `validate_init_data` fails closed
   on an empty token — don't remove either; they prevent a fail-open deploy.
 - Numeric input from the client is checked with `math.isfinite` before it reaches
@@ -195,7 +213,7 @@ Saving is a `FormData` POST carrying `tg.initData`.
 - `CLAUDE.md` and `HANDOFF.md` document this codebase — whenever making changes to the codebase, **all three files (`HANDOFF.md`, `AGENTS.md`, `CLAUDE.md`) must be kept up to date**.
 - Photos use Cloudflare R2 / S3 storage (`app/storage.py`) with automatic graceful fallback to local disk (`data/photos`).
 - Database access is asynchronous via `aiosqlite` in `app/db.py`.
-- Background sending supports Redis + `arq` with fallback to SQLite `send_queue`.
+- Background sending always runs from SQLite `send_queue`; Redis + `arq` is an optional extra wake-up.
 - All images are automatically converted to high-fidelity WebP (quality 95) on both client (`webapp/js/app.js` via canvas) and server (`app/images.py` via Pillow + `pillow_heif` supporting HEIC/HEIF/JPEG/PNG/WEBP), saving 70-85% storage and mobile bandwidth.
 - Outbox Diagnostics sheet (`#outboxSheet`) has `z-index: 100` (`#outboxBackdrop` `z-index: 99`) and `touch-action: pan-y` ensuring it opens smoothly above `.screen` overlays on iOS & Android.
 - Unobtrusive Floating Status Bar (`#outboxPillWrap` with `pointer-events: none` on container) provides real-time network and pending queue status (`⚡ Oflayn`, `🔄 Yuklanmoqda`, `⏳ Navbatda`) with interactive inspection of pending items and photo thumbnails.
@@ -207,14 +225,14 @@ Saving is a `FormData` POST carrying `tg.initData`.
   - Fast Mode Indicator (`.fast-mode-banner`): Glowing Neon Volt banner indicating automatic camera re-opening after save, clickable to toggle state instantly.
 - iOS & Offline Photo Stability: Photos in IndexedDB outbox use safe Blob slices (`file.slice`) with explicit metadata to avoid WebKit `DataCloneError`; camera uses WebP -> JPEG fallback; online saves use optimistic direct upload; server 422 errors are sanitized via `formatApiError` and unified `RequestValidationError` handler so `[object Object]` never appears.
 - Reports Capacity & Management: MAX_REPORTS = 200 (env configurable via MAX_REPORTS); report renaming via PATCH /api/reports/{id} and frontend edit modal; instant real-time live search filter (#homeSearchInput) across all reports on home screen.
-- Cross-Report Filter & Excel Export: Multi-report product filter (#homeFilterBtn & #reportsFilterSheet) on home screen allowing multi-selecting reports, choosing product type (e.g. akb, mandarin), and downloading structured, lightweight Excel with 4 core columns (Reys nomi, Og'irligi, Qo'shiladigan karobka og'irligi, Jami =B+C) and automatic JAMI =SUM(...) summary row. API: POST/GET /api/export/filtered. Photos are intentionally kept out of the Excel sheet to keep it fast and clean. When product type is `top`, weight is strictly derived from the "top" sheet total (`top_total`) from Obshiy ves and photo forwarding targets `action == 'top'`. When product type is `bizda`, weight is strictly derived from the "bizda qoladigan" sheet total (`bizda_total`) from Obshiy ves and photo forwarding targets `action == 'bizda'`.
+- Cross-Report Filter & Excel Export: Multi-report product filter (#homeFilterBtn & #reportsFilterSheet) on home screen allowing multi-selecting reports, choosing product type (e.g. akb, mandarin), and downloading structured, lightweight Excel with 4 core columns (Reys nomi, Og'irligi, Qo'shiladigan karobka og'irligi, Jami =B+C) and automatic JAMI =SUM(...) summary row. API: POST/GET /api/export/filtered. Photos are intentionally kept out of the Excel sheet to keep it fast and clean. When product type is `top`, weight is derived from the "top" sheet total (`top_total`) from Obshiy ves (falling back to the `TOP` inventory balance only when `top_total` is not positive) and photo forwarding targets `action == 'top'`. When product type is `bizda`, weight is strictly derived from the "bizda qoladigan" sheet total (`bizda_total`) from Obshiy ves and photo forwarding targets `action == 'bizda'`.
 - Filtered Photos Telegram Forwarding & Channel Memory: Instead of embedding photos in Excel, matching entries (photos + captions in the style of "Kargolarga tarqatish": `{report_name} - {tovar_turi}\n\n{weight} - {coef} = {net} kg`) are dispatched directly to a user-specified Telegram channel via dedicated background sender (`outbox.send_filtered_to_channel`) and `POST /api/send-filtered`. The channel ID / @username is persisted in client `localStorage` and server `app_settings` SQLite table (served via `GET /api/reports`) for seamless memory across devices and sessions. Early validation checks bot chat access (`_bot.get_chat(chat)`) before scheduling background delivery. Assets cache-busted with `?v=tgchannel1`.
 - Product Type Normalization (`normalize_type_key` & `normalize_telegram_type_key`): In general trip reports (`Umumiy hisobot`, Word DOCX summary), `x`-prefixed codes (`x637`, `x517`, `x657`, etc.) summarize on Row 7 (`xabib`). In Multi-Report Filter and Excel Export (`#reportsFilterSheet`, `POST /api/export/filtered`) AND Telegram forwarding (`POST /api/send-filtered`), `x`-codes (`x637`, `x517`, `x657`, etc.) and pure `xabib` are strictly separated so downloading or forwarding `x657`, `x637`, or `x517` never mixes in `xabib` or other `x`-codes. Only valid general aliases are `one -> oneway` and `uztez -> uzt`.
 - Report Card 3-Dots Menu & Kg Adjustment:
   - Each report card on `#/reports` features a 3-dots kebab menu (`.report-item__more` -> `#reportMoreSheet`).
   - **Maxsus reys nomi (Card Badge & Umumiy hisobot Excel)** (`#specialReysSheet`, `POST /api/reports/{id}/special-name`): Does not create an independent report card; attaches `special_name` to the selected report and displays it as a high-contrast warm amber/gold VIP badge (`.report-item__special-badge`) with dark bronze text in light mode and radiant gold in dark mode directly inside that card. Supports editing, comma-separated tags, and clearing the badge. In Umumiy hisobot Excel (`build_umumiy_excel`), cell `B2` (previously static template text `M174`) is dynamically populated with this `special_name`.
   - **Kg to'g'rilash (E ustuni - To'lanishi kerak bo'lgan summa)** (`#kgFixSheet`, `POST /api/reports/{id}/adjust-kg`): Manually add or subtract weight (`+` / `-` kg, e.g. `+6` or `-2.5`) to any product type on the report. Does NOT tamper with raw warehouse inventory in Column C or box weight in Column D; instead applies directly to **Column E ("To'lashi kerak bo'lgan summa")** via live formula (`=C{row}+D{row}+{delta}`) in Umumiy hisobot Excel (`build_umumiy_excel`) and logs an audit record in `activity` (`action = 'kg_fix'`, `actor = identity`, `net = weight_delta`, `note`).
-  - Audit Trail: In Activity logs, `kg_fix` events explicitly show the admin identity who performed the change (`Admin: {actor}`), the delta (`+` / `-`), and the reason note.
+  - Audit Trail: In Activity logs, `kg_fix` events explicitly show the admin identity who performed the change (`Admin: {actor}`), the delta (`+` / `-`), and the reason note. Note: `GET /api/activity` returns only the requesting admin's own rows.
 - **Word DOCX hisoboti va Maxsus reys filtri** (`#reportsFilterSheet`, `GET /api/export/docx`, `app/excel_export.py:build_special_docx`):
   - **Avtomatik DOCX yuklash**: Maxsus reys nomi (`special_name`) biriktirilgan reyslarda Umumiy hisobot Excel yuklab olinganda (`downloadSummaryExcel`) avtomatik ravishda Word (`.docx`) hujjati ham birga yuklab beriladi. Shuningdek 3 nuqta (kebab) menyusida `#reportMoreDocxBtn` orqali faqat DOCX ni ham yuklab olish mumkin.
   - **Hujjat strukturasi**:
@@ -278,7 +296,7 @@ Saving is a `FormData` POST carrying `tg.initData`.
   - **To'liq Qidiruv va Filtr**: Barcha 136+ ta yozuv to'liq xotirada saqlangani uchun qidiruv va filtrlar (kod, tovar turi, sana, jo'natish holati, rasmli yozuvlar) **barcha sahifalar bo'yicha** bir zumda (<1ms) ishlaydi va filtrlangan yozuvlarni sahifalab beradi.
   - **Lazy Thumbnails & Direct URL**: 1-sahifadagi 15 ta kartochka rasmlari to'g'ridan-to'g'ri `/api/entry/{id}/photo/{idx}?init_data=...` orqali `loading="lazy"` bilan yuklanadi, HTTP keshlashdan foydalanadi va `.entry-thumb.is-loading` animatsiyasi bilan silliq ko'rinadi.
   - **On-Demand Edit & Lightbox**: Tahrirlash bosilganda faqat o'sha 1 ta yozuvning rasmlari yuklanadi; Lightbox to'g'ridan-to'g'ri rasm manzilida ishlaydi. Sahifa almashganda avtomatik ravishda tepaga scroll qilinadi. Aktivlar `?v=fastentries1` bilan cache-bust qilindi.
-- **Bosh Sahifada (#/reports) Arxivni Oyma-oy Papkalar (Monthly Folders) Bo'yicha Tashkil Qilish va Kartochka Tugmalari Fiksi**:
+- **Bosh Sahifada (#/reports) Arxivni Oyma-oy Papkalar (Monthly Folders) Bo'yicha Tashkil Qilish va Kartochka Tugmalari Fiksi** (akkordeon ko'rinishi va uning xotirasi ESKIRGAN — pastdagi "Oylik Excel va Windows uslubidagi arxiv papkalari" bandiga qarang; oy bo'yicha guruhlash amalda):
   - **Oylar Bo'yicha Guruhlash**: Arxivdagi hisobotlar `created_at` sanasi bo'yicha `groupReportsByYearMonth` yordamida yangidan eskiga qarab yil va oyma-oy papkalarga (📁 **Sentabr 2026**, 📁 **Avgust 2026** va h.k.) ajratiladi.
   - **To'liq Enli Vertikal Papkalar (Full-Width Accordion)**: `.archive-folders-list` mustaqil `flex-direction: column` qilinib, papkalar hech qachon 2 ustunli gridga bo'linib ketmaydi; har bir papka 100% to'liq enni egallaydi. Papka ochilganda ichidagi reys kartochkalari (`.report-list--archive-month`) planshet/kompyuterda to'liq konteyner bo'ylab 2 ustunli keng kartalar bo'lib chiqadi.
   - **Tugmalar Ustma-ust Tushishini Bartaraf Etish**: `.report-item__actions` ga `flex-wrap: wrap` va `report-item__edit, .report-item__xls, .report-item__del` tugmalariga `min-width: max-content`, `flex-shrink: 0`, `white-space: nowrap` berildi, `.report-item__del` ga `margin-left: auto` qo'shildi. Natijada tor ekranlarda ham "Nom", "Excel", "O'chirish" yozuvlari bir-birining ustiga chiqib ketmaydi.
@@ -287,3 +305,8 @@ Saving is a `FormData` POST carrying `tg.initData`.
   - **Muammo**: Ilgari ko'p reysli filtrda (`#reportsFilterSheet`) `TOP` kargosi tanlanganda, Obshiy ves dagi haqiqiy TOP kargo og'irligi (`top_total`) o'rniga adashib "Bizda qoladigan" og'irligi (`bizda_total`) yuklab berilar va Telegram kanalga ham faqat `bizda` yozuvlari yuborilar edi.
   - **Yechim**: `calculate_report_metrics` da `top_total` va `bizda_total` mustaqil hisoblandi. `build_filtered_cross_report_excel` hamda `app/db.py` dagi `get_matching_type_photos`, `get_matching_type_entries` da `top` (`action == 'top'`) hamda `bizda` (`action == 'bizda'`) qat'iy ajratildi.
   - **Frontend**: Mahsulot turlari ro'yxatiga `BIZDA` opsiyasi qo'shildi, shunda foydalanuvchi xohlasa alohida TOP kargo, xohlasa BIZDA (O'zimizga qoladigan) yuklarini mustaqil Excel qilib yuklab olishi va Telegram kanalga yuborishi mumkin. Aktivlar `?v=topbizdafix1` bilan cache-bust qilindi.
+- **Oylik Excel va Windows uslubidagi arxiv papkalari (`app/monthly_export.py`, `GET /api/export/monthly?month=YYYY-MM|all`)**:
+  - Har oy papkasidagi "Excel" tugmasi: shu oydagi barcha faol reyslar bo'yicha har kargo alohida qatorda — `Toza ves` (Umumiy hisobot C ustuni) va `Karobka plus` (E ustuni) yig'indisi. "Barcha oylar" tugmasi (`month=all`): bitta sahifada oylar yonma-yon, oxirida JAMI ustunlari.
+  - Oy serverda Toshkent vaqti (UTC+5) bo'yicha `created_at` dan aniqlanadi; "oxirgi 3 ta"dagi reyslar ham kiradi, shuning uchun Exceldagi reyslar soni papkadagidan ko'p bo'lishi mumkin. O'chirilgan reyslar kirmaydi.
+  - Hisob `build_umumiy_excel` varag'iga aynan teng bo'lishi shart (`tests/test_monthly_export.py` tekshiradi): X-kodlar va ularning `kg_fix` i `xabib` ga qo'shiladi, TOP ning C si doim 0, G3 ≤ 0 holati ham varaqdagidek. Formulalar o'zgarsa, ikkalasi birga yangilanadi.
+  - Arxiv endi papka ikonkalari to'ri (`.folder-grid`); papka bosilganda ichi shu joyda ochiladi (`.folder-view`, "Papkalar" tugmasi bilan qaytiladi). Holat faqat xotirada (`openArchiveMonth`), `localStorage` ishlatilmaydi. Assets cache-busted with `?v=monthlyexcel1`.

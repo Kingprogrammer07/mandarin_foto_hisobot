@@ -33,7 +33,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import config, db, excel_export, images, outbox, passkeys, queue, storage
+from . import config, db, excel_export, images, monthly_export, outbox, passkeys, queue, storage
 from .security import (
     InitDataError,
     authenticate_admin,
@@ -1140,6 +1140,28 @@ async def api_export_filtered_get(
         iter([content]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers=headers,
+    )
+
+
+@app.get("/api/export/monthly")
+async def api_export_monthly(request: Request, month: str = ""):
+    """Per-cargo totals of one month (`YYYY-MM`) or, with `month=all`, of every month."""
+    _auth_or_403(request, state_changing=False)
+    if not _rate_ok(f"export_monthly:{_client_ip(request)}", limit=10, window=60):
+        raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
+    try:
+        if month == "all":
+            content, filename = await monthly_export.build_all_months_excel()
+        else:
+            content, filename = await monthly_export.build_month_excel(month)
+    except monthly_export.InvalidMonth:
+        raise HTTPException(status_code=400, detail="Oy noto'g'ri ko'rsatilgan")
+    except monthly_export.NoReports:
+        raise HTTPException(status_code=404, detail="Bu davrda reyslar topilmadi")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
     )
 
 

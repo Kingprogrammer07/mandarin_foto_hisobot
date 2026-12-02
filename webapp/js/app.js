@@ -1337,6 +1337,50 @@
     }
   }
 
+  // month: "YYYY-MM" for one month, "all" for every month in one sheet.
+  async function downloadMonthlyExcel(month, btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    haptic("select");
+    try {
+      const res = await fetch(`/api/export/monthly?month=${encodeURIComponent(month)}`, { headers: authHeaders() });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(formatApiError(json.detail, "Excel yuklab bo'lmadi"));
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filenameFromDisposition(res.headers.get("content-disposition"), "Oylik hisobot.xlsx");
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("Excel tayyor");
+    } catch (e) {
+      showToast(e.message || "Excel yuklab bo'lmadi", true);
+      haptic("rigid");
+    } finally {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+    }
+  }
+
+  function monthlyExcelButton(month, text, label) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "archive-xls";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M11 4h2v8h3l-4 4-4-4h3V4ZM5 18h14v2H5z"/></svg>';
+    const span = document.createElement("span");
+    span.textContent = text;
+    btn.appendChild(span);
+    btn.addEventListener("click", () => downloadMonthlyExcel(month, btn));
+    return btn;
+  }
+
   function reportItem(rep) {
     const li = document.createElement("li");
     li.className = "report-item";
@@ -1414,29 +1458,15 @@
     "Iyul", "Avgust", "Sentabr", "Oktyabr", "Noyabr", "Dekabr"
   ];
 
-  let openArchiveMonths = new Set();
-  let openArchiveMonthsInitialized = false;
-  try {
-    const raw = localStorage.getItem("reys_open_archive_months");
-    if (raw !== null) {
-      openArchiveMonths = new Set(JSON.parse(raw));
-      openArchiveMonthsInitialized = true;
-    }
-  } catch (_) {}
-
-  function saveOpenArchiveMonths() {
-    try {
-      localStorage.setItem("reys_open_archive_months", JSON.stringify([...openArchiveMonths]));
-    } catch (_) {}
-  }
+  let openArchiveMonth = ""; // key of the folder whose contents are shown, "" = folder grid
 
   function groupReportsByYearMonth(reports) {
     const map = new Map();
     reports.forEach((rep) => {
-      const ts = (rep.created_at || (Date.now() / 1000)) * 1000;
-      const d = new Date(ts);
-      const year = d.getFullYear();
-      const monthIdx = d.getMonth();
+      // Tashkent month (UTC+5), the same rule as app/monthly_export.py
+      const d = new Date(((rep.created_at || Date.now() / 1000) + 5 * 3600) * 1000);
+      const year = d.getUTCFullYear();
+      const monthIdx = d.getUTCMonth();
       const key = `${year}-${String(monthIdx + 1).padStart(2, "0")}`;
       if (!map.has(key)) {
         map.set(key, {
@@ -1453,73 +1483,65 @@
     return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
   }
 
-  function monthFolderItem(group, isOpen) {
-    const wrap = document.createElement("li");
-    wrap.className = "archive-folder" + (isOpen ? " is-open" : "");
-    wrap.dataset.folderKey = group.key;
+  const FOLDER_SVG =
+    '<svg viewBox="0 0 96 76" class="folder-tile__icon" aria-hidden="true">' +
+    '<path class="folder-back" d="M8 4h26c2.4 0 4.6 1.1 6.1 3l4.2 5H88a6 6 0 0 1 6 6v48a6 6 0 0 1-6 6H8a6 6 0 0 1-6-6V10a6 6 0 0 1 6-6Z"/>' +
+    '<rect class="folder-paper" x="10" y="17" width="76" height="30" rx="3"/>' +
+    '<path class="folder-front" d="M8 25h30c1.7 0 3.3-.7 4.5-1.9l2.6-2.6A6.4 6.4 0 0 1 49.6 18.6H88a6 6 0 0 1 6 6V66a6 6 0 0 1-6 6H8a6 6 0 0 1-6-6V31a6 6 0 0 1 6-6Z"/>' +
+    "</svg>";
 
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "archive-folder__btn" + (isOpen ? " is-open" : "");
-    btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  function showArchiveMonth(key, focusSelector) {
+    openArchiveMonth = key;
+    haptic("select");
+    renderReports(homeReports, homeReportsMax, true);
+    const target = els.reportList.querySelector(focusSelector);
+    if (target) target.focus({ preventScroll: true });
+  }
 
-    const icon = document.createElement("span");
-    icon.className = "archive-folder__icon";
-    icon.innerHTML = isOpen
-      ? '<svg viewBox="0 0 24 24" class="ic"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z"/></svg>'
-      : '<svg viewBox="0 0 24 24" class="ic"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>';
+  function monthFolderTile(group) {
+    const li = document.createElement("li");
+    li.className = "folder-tile";
 
-    const title = document.createElement("span");
-    title.className = "archive-folder__title";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "folder-tile__open";
+    open.dataset.month = group.key;
+    open.innerHTML = FOLDER_SVG;
+    const name = document.createElement("span");
+    name.className = "folder-tile__name";
+    name.textContent = group.label;
+    const count = document.createElement("span");
+    count.className = "folder-tile__count";
+    count.textContent = `${group.reports.length} ta reys`;
+    open.append(name, count);
+    open.addEventListener("click", () => showArchiveMonth(group.key, ".folder-view__back"));
+
+    li.append(open, monthlyExcelButton(group.key, "Excel", `${group.label}: oylik Excel yuklab olish`));
+    return li;
+  }
+
+  function monthFolderView(group) {
+    const view = document.createElement("div");
+    view.className = "folder-view";
+
+    const head = document.createElement("div");
+    head.className = "folder-view__head";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "folder-view__back";
+    back.setAttribute("aria-label", "Papkalarga qaytish");
+    back.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg><span>Papkalar</span>';
+    back.addEventListener("click", () => showArchiveMonth("", `.folder-tile__open[data-month="${group.key}"]`));
+    const title = document.createElement("h2");
+    title.className = "folder-view__title";
     title.textContent = group.label;
-
-    const badge = document.createElement("strong");
-    badge.className = "archive-folder__badge";
-    badge.textContent = `${group.reports.length} ta reys`;
-
-    const chevron = document.createElement("span");
-    chevron.className = "archive-folder__chevron";
-    chevron.innerHTML = '<svg viewBox="0 0 24 24" class="ic"><path d="m7 10 5 5 5-5z"/></svg>';
-
-    btn.append(icon, title, badge, chevron);
-
-    const body = document.createElement("div");
-    body.className = "archive-folder__body";
-    if (!isOpen) body.hidden = true;
+    head.append(back, title, monthlyExcelButton(group.key, "Excel", `${group.label}: oylik Excel yuklab olish`));
 
     const ul = document.createElement("ul");
     ul.className = "report-list report-list--archive-month";
     group.reports.forEach((rep) => ul.appendChild(reportItem(rep)));
-    body.appendChild(ul);
-
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openArchiveMonthsInitialized = true;
-      const willOpen = !openArchiveMonths.has(group.key);
-      if (willOpen) openArchiveMonths.add(group.key);
-      else openArchiveMonths.delete(group.key);
-      saveOpenArchiveMonths();
-
-      wrap.classList.toggle("is-open", willOpen);
-      btn.classList.toggle("is-open", willOpen);
-      btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
-      body.hidden = !willOpen;
-      icon.innerHTML = willOpen
-        ? '<svg viewBox="0 0 24 24" class="ic"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z"/></svg>'
-        : '<svg viewBox="0 0 24 24" class="ic"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>';
-
-      const q = (homeSearchQuery || "").trim().toLowerCase();
-      homeRenderKey = JSON.stringify({
-        ids: homeReports.map((r) => [r.id, r.name, r.entries, r.created_at, r.special_name]),
-        max: homeReportsMax,
-        open: homeArchiveOpen,
-        openMonths: [...openArchiveMonths].sort(),
-        q,
-      });
-    });
-
-    wrap.append(btn, body);
-    return wrap;
+    view.append(head, ul);
+    return view;
   }
 
   function archiveToggle(count) {
@@ -1528,12 +1550,14 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "report-archive__btn" + (homeArchiveOpen ? " is-open" : "");
+    btn.setAttribute("aria-expanded", homeArchiveOpen ? "true" : "false");
     btn.innerHTML = `<span style="display:flex;align-items:center;gap:8px;"><svg viewBox="0 0 24 24" class="ic" style="width:18px;height:18px;"><path d="M20 2H4c-1.1 0-2 .9-2 2v3.01c0 .72.43 1.34 1 1.69V20c0 1.1 1.1 2 2 2h14c.9 0 2-.9 2-2V8.7c.57-.35 1-.97 1-1.69V4c0-1.1-.9-2-2-2zm-1 18H5V9h14v11zm1-13H4V4h16v3z"/><path d="M9 12h6v2H9z"/></svg> Arxiv</span><strong>${count} ta reys</strong><svg viewBox="0 0 24 24" class="ic"><path d="m7 10 5 5 5-5z"/></svg>`;
     btn.addEventListener("click", () => {
       homeArchiveOpen = !homeArchiveOpen;
+      openArchiveMonth = "";
       renderReports(homeReports, homeReportsMax, true);
     });
-    li.appendChild(btn);
+    li.append(btn, monthlyExcelButton("all", "Barcha oylar", "Barcha oylar bo'yicha Excel yuklab olish"));
     return li;
   }
 
@@ -1566,7 +1590,7 @@
       ids: reports.map((r) => [r.id, r.name, r.entries, r.created_at, r.special_name]),
       max,
       open: homeArchiveOpen,
-      openMonths: [...openArchiveMonths].sort(),
+      openMonth: openArchiveMonth,
       q,
     });
     if (!force && key === homeRenderKey) return;
@@ -1607,17 +1631,15 @@
         const wrap = document.createElement("li");
         wrap.className = "report-archive__panel is-open";
         const groups = groupReportsByYearMonth(archived);
-        if (!openArchiveMonthsInitialized && groups.length > 0) {
-          openArchiveMonths.add(groups[0].key);
-          openArchiveMonthsInitialized = true;
-          saveOpenArchiveMonths();
+        const current = groups.find((grp) => grp.key === openArchiveMonth);
+        if (current) {
+          wrap.appendChild(monthFolderView(current));
+        } else {
+          const ul = document.createElement("ul");
+          ul.className = "folder-grid";
+          groups.forEach((grp) => ul.appendChild(monthFolderTile(grp)));
+          wrap.appendChild(ul);
         }
-        const ul = document.createElement("ul");
-        ul.className = "archive-folders-list";
-        groups.forEach((grp) => {
-          ul.appendChild(monthFolderItem(grp, openArchiveMonths.has(grp.key)));
-        });
-        wrap.appendChild(ul);
         frag.appendChild(wrap);
       }
     }
