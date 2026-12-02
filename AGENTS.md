@@ -81,7 +81,7 @@ Completely asynchronous via `aiosqlite` with connection management behind an `as
   `last_error`). Soft-deleting an entry or report cancels its pending sends.
 - `app_settings` — key/value store (`last_filter_channel`, `archive_year_closed:{year}`).
 - `needed_boxes` — optional per-report karobka codes to watch for, `UNIQUE(report_id, code)`.
-- `compare_files` — uploaded manifests per `(report_id, section)`, parsed to code → kg JSON.
+- `compare_files` — uploaded manifests per report, parsed to code → kg JSON. `section` is legacy (`top`/`bizda`; now `all`): equal `sha256` in one report counts once.
 - `schema_migrations` — names of applied one-off **data** migrations.
 
 Balance rules: `reys` adds `net = weight − coefficient`. `adjust` moves weight
@@ -128,7 +128,7 @@ Serves `webapp/` (`/` → index, `/css`, `/js`) plus:
   `POST /api/reports/{id}/{zero-top-coefficients,special-name,adjust-kg}`,
   `GET /api/reports/{id}/special-text` (alias `/api/export/docx-text`),
   `GET|POST /api/reports/{id}/needed-boxes`, `PATCH|DELETE .../needed-boxes/{box_id}`,
-  `GET|POST /api/reports/{id}/compare`, `DELETE .../compare/{file_id}`.
+  `GET|POST /api/reports/{id}/compare`, `GET .../compare/excel`, `DELETE .../compare/{file_id}`.
 - Archive — `POST /api/archive/years/{year}` (close / reopen a year folder).
 - Types — `GET|POST /api/types`, `DELETE /api/types/{name}`.
 - Entries (all multipart, all return `entry_id`, all `report_id`-scoped) —
@@ -327,9 +327,10 @@ Saving is a `FormData` POST carrying `tg.initData`.
   - Yil "2026 yilni yopish" tugmasi bilan (barcha adminlarga umumiy, `app_settings` kaliti `archive_year_closed:{yil}`) yoki 31-dekabr 23:59 (Toshkent) dan avtomatik yopiladi. Avtomatik qismi har so'rovda sanadan hisoblanadi, cron yo'q. Qo'lda yopilgani qayta ochiladi, tugagan yil ochilmaydi (409).
   - `GET /api/reports` `closed_years: [{year, auto}]` qaytaradi.
   - Excel: yil papkasi `month=YYYY` (yil oylari yonma-yon + JAMI). "Barcha oylar" yil ochiq paytda Arxiv yonida faqat shu yilni, yopilgach yil papkasi ichida yuklaydi. `month=all` olib tashlandi. Assets cache-busted with `?v=archiveyears1`.
-- **Solishtirish (`app/compare.py`, `#compareScreen`, `#/report/{id}/compare/{top|bizda}`)**:
-  - Reys menyusidagi "Solishtirish": Top va Bizda qoladigan **alohida** tab, har biriga o'z Excel'lari (bir nechta) yuklanadi. Bir xil karobka kodi fayl ichida va fayllararo qo'shiladi, shu bo'lim yozuvlari jami bilan solishtiriladi (faqat `top` / `bizda` yozuvlari; `topchiqgan` / `chiqgan` kirmaydi).
+- **Solishtirish (`app/compare.py`, `#compareScreen`, `#/report/{id}/compare`)**:
+  - Reys menyusidagi "Solishtirish": bir nechta Excel yuklanadi. Bir xil karobka kodi fayl ichida va fayllararo qo'shiladi, `top` + `bizda` yozuvlari **birgalikdagi** jami bilan solishtiriladi (`topchiqgan` / `chiqgan` kirmaydi: ular faqat shu ikkisi orasida ko'chish).
   - Manifest formati: birinchi ko'rinadigan sahifa, **I** = karobka kodi (har qatorda takror), **J** = og'irlik (karobkada bitta, birlashtirilgan katak). Sarlavha qatorlari takrorlanishi mumkin, matnli J o'tkaziladi. Og'irligi yo'q kod 0 bo'lib ko'rinadi.
   - 0.5 kg gacha farq "Teng" (`TOLERANCE_KG`). Kod `db.normalize_box_code` bilan solishtiriladi: `2` = `2.0`, lekin `02` boshqa. Kodsiz yozuvlar "Kodsiz" qatorida.
-  - Saqlash: `compare_files` (fayl nomi, sha256, `kod → kg` JSON); Excel'ning o'zi saqlanmaydi. Aynan bir fayl shu bo'limga ikkinchi marta yuklanmaydi (409). Natija har ochilganda hisoblanadi.
-  - Cheklovlar: `.xlsx`, 10 MB, 25 MB ochilgan hajm, 20 sahifa, 50 000 qator, 100 belgidan uzun katak o'tkaziladi, DTD'li XML rad etiladi, bo'limga 50 fayl; o'qish `asyncio.to_thread` da. Assets cache-busted with `?v=compare1`.
+  - Saqlash: `compare_files` (fayl nomi, sha256, `kod → kg` JSON); Excel'ning o'zi saqlanmaydi. Aynan bir fayl reysga ikkinchi marta yuklanmaydi (409). Natija har ochilganda hisoblanadi.
+  - Cheklovlar: `.xlsx`, 10 MB, 25 MB ochilgan hajm, 20 sahifa, 50 000 qator, 100 belgidan uzun katak o'tkaziladi, DTD'li XML rad etiladi, reysga 50 fayl; o'qish `asyncio.to_thread` da.
+  - Natijani Excel qilib yuklash (`compare.build_excel`): Kod, Excel, Hisobot, Farq (jonli formula), Holat, JAMI va autofiltr; kod va sarlavha doim matn. Assets cache-busted with `?v=compare2`.

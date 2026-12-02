@@ -657,10 +657,11 @@ reys_hisoboti_v2/
 ---
 
 ### II. Solishtirish (2026-12-02)
-- **Talab**: har reysda Excel manifestlardagi karobka og'irliklarini (I = kod, J = kg) Top va Bizda yozuvlari bilan alohida-alohida solishtirish; bir nechta fayldagi bir xil kodlar qo'shiladi (17 + 20 = 37).
+- **Talab**: har reysda Excel manifestlardagi karobka og'irliklarini (I = kod, J = kg) Top va Bizda yozuvlari jami bilan solishtirish (dastlab alohida tab edi, birlashtirildi: manifestda karobka qaysi bo'limga tegishli ekani yo'q); bir nechta fayldagi bir xil kodlar qo'shiladi (17 + 20 = 37).
 - **Backend** (`app/compare.py`): `parse_boxes` (birlashtirilgan J, takroriy sarlavha, matnli son, fayl cheklovlari), `compare`. `db.py`: `compare_files` jadvali (additiv), `box_weights`, `_prune` da tozalash.
-- **API**: `GET /api/reports/{id}/compare?section=top|bizda`, `POST` (multipart `file`, `section`), `DELETE .../compare/{file_id}`. 400 buzuq/noto'g'ri fayl, 409 takroriy fayl yoki 50 limit, 413 10 MB dan katta, 404 boshqa reys fayli.
-- **Frontend**: `#compareScreen`, `openCompare`, `uploadCompareFiles`, `renderCompare`; fayllar ketma-ket yuklanadi, xatolar fayl nomi bilan ko'rsatiladi.
+- **API**: `GET /api/reports/{id}/compare`, `GET .../compare/excel` (404 — fayl yuklanmagan), `POST` (multipart `file`), `DELETE .../compare/{file_id}`. 400 buzuq/noto'g'ri fayl, 409 takroriy fayl yoki 50 limit, 413 10 MB dan katta, 404 boshqa reys fayli.
+- `compare_files.section` eski ma'lumot (`top`/`bizda`), yangilari `all`. Ikkala tabga yuklangan aynan bir fayl `sha256` bo'yicha bir marta sanaladi va birga o'chiriladi.
+- **Frontend**: `#compareScreen`, `#compareExcel`, `openCompare`, `uploadCompareFiles`, `renderCompare`; fayllar ketma-ket yuklanadi, xatolar fayl nomi bilan ko'rsatiladi.
 - J qiymati har qatorda takrorlangan (birlashtirilmagan) Excel'da og'irlik ko'p marta qo'shiladi — manifestda J karobkada bitta bo'lishi shart.
 - Hali serverga tushmagan oflayn yozuvlar hisobga kirmaydi. **Testlar**: `tests/test_compare.py`.
 

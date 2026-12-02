@@ -1,9 +1,9 @@
-"""Solishtirish: uploaded box manifests vs the weights recorded in Top / Bizda.
+"""Solishtirish: uploaded box manifests vs the weights recorded in Top and Bizda.
 
 A manifest lists goods row by row: column I is the box code (repeated on every
 row of the box), column J the box weight, filled once per box (a merged cell).
 Header rows may repeat before each box. Equal codes are summed, within one file
-and across files; so are the recorded entries. Top and Bizda never mix.
+and across files; the recorded Top and Bizda entries of a code are summed too.
 """
 from __future__ import annotations
 
@@ -13,25 +13,38 @@ import zipfile
 from io import BytesIO
 from xml.parsers import expat
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from . import db
 
-SECTIONS = ("top", "bizda")
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_UNPACKED_BYTES = 25 * 1024 * 1024
 MAX_SHEETS = 20
 MAX_TEXT = 100  # longer code or weight text is not a box
 MAX_BOX_KG = 1_000_000.0
 MAX_ROWS = 50_000
-MAX_FILES = 50  # per report and section
+MAX_FILES = 50  # per report
 TOLERANCE_KG = 0.5
+
+STATUS_LABELS = {
+    "ok": "Teng",
+    "less": "Kam",
+    "more": "Ko'p",
+    "missing": "Hisobotda yo'q",
+    "extra": "Excelda yo'q",
+}
+NO_CODE_LABEL = "Kodsiz"
 
 _CODE_COL, _WEIGHT_COL = 9, 10  # I, J
 
 
 class BadFile(Exception):
     """The upload cannot be used; the message is shown to the admin."""
+
+
+class NothingToCompare(Exception):
+    """No manifest has been uploaded for the report."""
 
 
 def _code(value: object) -> str:
@@ -157,27 +170,28 @@ def _natural(code: str) -> list[tuple[int, int, str]]:
     ]
 
 
-async def compare(report_id: int, section: str) -> dict:
-    """Uploaded files of one section and, once there are any, the row-by-row result."""
-    stored = await db.list_compare_files(report_id, section)
+async def compare(report_id: int) -> dict:
+    """Uploaded files and, once there are any, the row-by-row result."""
+    stored = await db.list_compare_files(report_id)
     excel: dict[str, float] = {}
     for item in stored:
         for code, weight in item["boxes"].items():
             excel[code] = round(excel.get(code, 0.0) + weight, 4)
-    ours = await db.box_weights(report_id, section) if stored else {}
+    ours = await db.box_weights(report_id) if stored else {}
 
     rows = []
     for code in sorted({*excel, *ours}, key=_natural):
         left, right = excel.get(code), ours.get(code)
+        status = _status(left, right)
         rows.append({
             "code": code,
             "excel": left,
             "ours": right,
             "diff": round((right or 0.0) - (left or 0.0), 4),
-            "status": _status(left, right),
+            "status": status,
+            "label": STATUS_LABELS[status],
         })
     return {
-        "section": section,
         "tolerance": TOLERANCE_KG,
         "files": [
             {"id": f["id"], "name": f["name"], "created_at": f["created_at"],
@@ -188,3 +202,68 @@ async def compare(report_id: int, section: str) -> dict:
         "excel_total": round(sum(excel.values()), 4),
         "ours_total": round(sum(ours.values()), 4),
     }
+
+
+def _filename(report_name: str) -> str:
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", report_name)
+    return f"{' '.join(name.split()) or 'Hisobot'} SOLISHTIRISH.xlsx"
+
+
+async def build_excel(report_id: int) -> tuple[bytes, str]:
+    """The comparison as a sheet: code, Excel kg, recorded kg, live difference, status."""
+    data = await compare(report_id)
+    if not data["files"]:
+        raise NothingToCompare(report_id)
+    report_name = await db.report_name(report_id) or "Hisobot"
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Solishtirish"
+    side = Side(style="thin", color="CBD5E1")
+    border = Border(left=side, right=side, top=side, bottom=side)
+
+    def put(row: int, col: int, value: object, *, bold: bool = False, color: str = "0F172A",
+            fill: str | None = None) -> None:
+        cell = ws.cell(row, col)
+        cell.value = value
+        cell.font = Font(name="Calibri", size=11, bold=bold, color=color)
+        cell.border = border
+        cell.alignment = Alignment(horizontal="left" if col in (1, 5) else "right", vertical="center")
+        if col in (2, 3, 4):
+            cell.number_format = "0.00"
+        if fill:
+            cell.fill = PatternFill("solid", fgColor=fill)
+        if col in (1, 5):
+            cell.data_type = "s"  # a code starting with "=" must stay text
+
+    title = ws.cell(1, 1)
+    title.value = f"{report_name}: solishtirish ({len(data['files'])} ta Excel, {TOLERANCE_KG:g} kg gacha farq teng)"
+    title.data_type = "s"
+    title.font = Font(name="Calibri", size=13, bold=True, color="0F172A")
+    ws.merge_cells("A1:E1")
+    for col, header in enumerate(("Karobka kodi", "Excel (kg)", "Hisobot (kg)", "Farq (kg)", "Holat"), start=1):
+        put(2, col, header, bold=True, color="FFFFFF", fill="1E293B")
+
+    row = 3
+    for item in data["rows"]:
+        fill = None if item["status"] == "ok" else "FEF3C7" if item["status"] in ("less", "more") else "FEE2E2"
+        put(row, 1, item["code"] or NO_CODE_LABEL, bold=True, fill=fill)
+        put(row, 2, item["excel"], fill=fill)
+        put(row, 3, item["ours"], fill=fill)
+        put(row, 4, f"=C{row}-B{row}", bold=True, fill=fill)
+        put(row, 5, item["label"], fill=fill)
+        row += 1
+    last = row - 1
+    put(row, 1, "JAMI", bold=True, fill="F1F5F9")
+    for col, letter in ((2, "B"), (3, "C"), (4, "D")):
+        put(row, col, f"=SUM({letter}3:{letter}{last})", bold=True, fill="F1F5F9")
+    put(row, 5, "", fill="F1F5F9")
+
+    for letter, width in (("A", 22), ("B", 15), ("C", 15), ("D", 15), ("E", 20)):
+        ws.column_dimensions[letter].width = width
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:E{last}"
+    wb.calculation.fullCalcOnLoad = True
+    out = BytesIO()
+    wb.save(out)
+    return out.getvalue(), _filename(report_name)

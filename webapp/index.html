@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#ffffff" id="themeColor" />
   <title>Reys hisoboti</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/css/styles.css?v=compare1" />
+  <link rel="stylesheet" href="/css/styles.css?v=compare2" />
 </head>
 <body>
   <!-- Fixed App Background (Video / Image / Glassmorphism Overlay) -->
@@ -432,7 +432,7 @@
     </div>
   </div>
 
-  <!-- Solishtirish: uploaded manifests vs Top / Bizda weights -->
+  <!-- Solishtirish: uploaded manifests vs Top + Bizda weights -->
   <div class="screen" id="compareScreen" hidden>
     <header class="screen__top">
       <button type="button" class="theme-btn" id="compareBackBtn" aria-label="Orqaga">
@@ -443,16 +443,16 @@
     </header>
     <div class="screen__body">
       <div class="compare">
-        <div class="compare-tabs" id="compareTabs" role="tablist" aria-label="Bo'lim">
-          <button type="button" role="tab" data-section="top" aria-selected="true">Top</button>
-          <button type="button" role="tab" data-section="bizda" aria-selected="false">Bizda qoladigan</button>
-        </div>
         <button type="button" class="btn btn--primary" id="compareUpload">Excel yuklash</button>
         <input type="file" id="compareInput" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden />
         <p class="compare-note" id="compareNote" role="status" hidden></p>
         <button type="button" class="btn btn--ghost" id="compareRetry" hidden>Qayta urinish</button>
         <ul class="needed-list" id="compareFiles" aria-label="Yuklangan fayllar"></ul>
-        <p class="needed-empty" id="compareEmpty" hidden>Excel yuklang: I ustunidagi karobka kodi va J ustunidagi og'irlik shu bo'limdagi yozuvlar bilan solishtiriladi. Bir nechta faylni birdan tanlash mumkin.</p>
+        <p class="needed-empty" id="compareEmpty" hidden>Excel yuklang: I ustunidagi karobka kodi va J ustunidagi og'irlik Top va Bizda qoladigan yozuvlari jami bilan solishtiriladi. Bir nechta faylni birdan tanlash mumkin.</p>
+        <button type="button" class="btn btn--ghost" id="compareExcel" hidden>
+          <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M11 4h2v8h3l-4 4-4-4h3V4ZM5 18h14v2H5z"/></svg>
+          Solishtirishni Excel qilib yuklab olish
+        </button>
         <div id="compareResult" hidden>
           <dl class="compare-totals">
             <div><dt>Excel</dt><dd id="compareExcelTotal"></dd></div>
@@ -1188,6 +1188,6 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=compare1"></script>
+  <script src="/js/app.js?v=compare2"></script>
 </body>
 </html>

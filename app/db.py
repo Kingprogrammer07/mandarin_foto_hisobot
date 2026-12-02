@@ -718,52 +718,56 @@ async def delete_needed_box(report_id: int, box_id: int) -> None:
 # --------------------------------------------------------------------------
 # Solishtirish (uploaded manifests; only code -> kg is kept, not the file)
 # --------------------------------------------------------------------------
-async def list_compare_files(report_id: int, section: str) -> list[dict]:
+async def list_compare_files(report_id: int) -> list[dict]:
+    """Each distinct file once: older uploads were kept per section and may repeat."""
     async with _db() as c:
         async with c.execute(
-            "SELECT id, name, boxes, created_at FROM compare_files WHERE report_id = ? AND section = ? ORDER BY id",
-            (report_id, section),
+            """SELECT id, name, boxes, created_at FROM compare_files
+               WHERE id IN (SELECT MIN(id) FROM compare_files WHERE report_id = ? GROUP BY sha256)
+               ORDER BY id""",
+            (report_id,),
         ) as cur:
             return [{**dict(r), "boxes": json.loads(r["boxes"])} for r in await cur.fetchall()]
 
 
-async def add_compare_file(report_id: int, section: str, name: str, sha256: str,
+async def add_compare_file(report_id: int, name: str, sha256: str,
                            boxes: dict[str, float], limit: int) -> int:
     async with _db() as c:
         async with c.execute(
-            "SELECT COUNT(*) AS n FROM compare_files WHERE report_id = ? AND section = ?", (report_id, section)
+            "SELECT DISTINCT sha256 FROM compare_files WHERE report_id = ?", (report_id,)
         ) as cur:
-            if (await cur.fetchone())["n"] >= limit:
-                raise CompareFileLimit()
-        cur = await c.execute(
-            """INSERT OR IGNORE INTO compare_files(report_id, section, name, sha256, boxes, created_at)
-               VALUES(?, ?, ?, ?, ?, ?)""",
-            (report_id, section, name, sha256, json.dumps(boxes, ensure_ascii=False), int(time.time())),
-        )
-        if not cur.rowcount:
+            known = {r["sha256"] for r in await cur.fetchall()}
+        if sha256 in known:
             raise DuplicateCompareFile(name)
+        if len(known) >= limit:
+            raise CompareFileLimit()
+        cur = await c.execute(
+            """INSERT INTO compare_files(report_id, section, name, sha256, boxes, created_at)
+               VALUES(?, 'all', ?, ?, ?, ?)""",
+            (report_id, name, sha256, json.dumps(boxes, ensure_ascii=False), int(time.time())),
+        )
         return cur.lastrowid
 
 
-async def delete_compare_file(report_id: int, file_id: int) -> str:
-    """Delete one uploaded file and return the section it belonged to."""
+async def delete_compare_file(report_id: int, file_id: int) -> None:
+    """Delete an uploaded file, with its older per-section copies."""
     async with _db() as c:
-        async with c.execute(
-            "SELECT section FROM compare_files WHERE id = ? AND report_id = ?", (file_id, report_id)
-        ) as cur:
-            row = await cur.fetchone()
-        if row is None:
+        cur = await c.execute(
+            """DELETE FROM compare_files WHERE report_id = ? AND sha256 =
+                 (SELECT sha256 FROM compare_files WHERE id = ? AND report_id = ?)""",
+            (report_id, file_id, report_id),
+        )
+        if not cur.rowcount:
             raise CompareFileNotFound(file_id)
-        await c.execute("DELETE FROM compare_files WHERE id = ?", (file_id,))
-        return row["section"]
 
 
-async def box_weights(report_id: int, action: str) -> dict[str, float]:
-    """Recorded kg per karobka code of one obshiy section; '' = no code."""
+async def box_weights(report_id: int) -> dict[str, float]:
+    """Recorded Top + Bizda kg per karobka code; '' = no code."""
     async with _db() as c:
         async with c.execute(
-            "SELECT tovar_turi, weight FROM activity WHERE report_id = ? AND action = ? AND deleted_at IS NULL",
-            (report_id, action),
+            """SELECT tovar_turi, weight FROM activity
+               WHERE report_id = ? AND action IN ('top', 'bizda') AND deleted_at IS NULL""",
+            (report_id,),
         ) as cur:
             rows = await cur.fetchall()
     totals: dict[str, float] = {}

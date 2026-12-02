@@ -4237,32 +4237,8 @@ body.locked { overflow: hidden; }
   max-width: 760px;
   margin: 0 auto;
 }
-.compare-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 16px;
-  background: var(--fill);
-}
-.compare-tabs button {
-  min-height: 44px;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  color: var(--hint);
-  font-family: inherit;
-  font-size: 15px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.compare-tabs button.is-active {
-  background: var(--section-bg);
-  color: var(--text);
-  box-shadow: var(--shadow);
-}
-.compare-tabs button:disabled { opacity: 0.55; }
-#compareRetry[hidden] { display: none; }
+#compareRetry[hidden],
+#compareExcel[hidden] { display: none; }
 #compareUpload.is-busy { opacity: 0.55; pointer-events: none; }
 .compare-note {
   margin: 0;

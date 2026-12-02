@@ -656,19 +656,30 @@ async def api_needed_boxes_delete(request: Request, report_id: int, box_id: int)
 
 
 # ---------------------------------------------------------------------------
-# Solishtirish — uploaded box manifests vs recorded Top / Bizda weights
+# Solishtirish — uploaded box manifests vs recorded Top + Bizda weights
 # ---------------------------------------------------------------------------
-def _compare_section(section: str) -> str:
-    if section not in compare.SECTIONS:
-        raise HTTPException(status_code=400, detail="bo'lim noto'g'ri")
-    return section
-
-
 @app.get("/api/reports/{report_id}/compare")
-async def api_compare(request: Request, report_id: int, section: str = ""):
+async def api_compare(request: Request, report_id: int):
     _auth_or_403(request, state_changing=False)
     rid = await _require_report(report_id)
-    return await compare.compare(rid, _compare_section(section))
+    return await compare.compare(rid)
+
+
+@app.get("/api/reports/{report_id}/compare/excel")
+async def api_compare_excel(request: Request, report_id: int):
+    _auth_or_403(request, state_changing=False)
+    if not _rate_ok(f"compare_excel:{_client_ip(request)}", limit=30, window=60):
+        raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
+    rid = await _require_report(report_id)
+    try:
+        content, filename = await compare.build_excel(rid)
+    except compare.NothingToCompare:
+        raise HTTPException(status_code=404, detail="Avval Excel yuklang")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
 
 
 @app.post("/api/reports/{report_id}/compare")
@@ -676,14 +687,12 @@ async def api_compare_upload(
     request: Request,
     report_id: int,
     init_data: str = Form(""),
-    section: str = Form(""),
     file: UploadFile = File(...),
 ):
     if not _rate_ok(f"compare:{_client_ip(request)}", limit=60, window=60):
         raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
     identity = _auth_or_403(request, init_data)
     rid = await _require_report(report_id)
-    section = _compare_section(section)
     name = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()[:200]
     if not name.lower().endswith(".xlsx"):
         raise HTTPException(status_code=400, detail="Faqat .xlsx fayl yuklang")
@@ -698,13 +707,13 @@ async def api_compare_upload(
         raise HTTPException(status_code=400, detail=str(exc))
     try:
         await db.add_compare_file(
-            rid, section, name, hashlib.sha256(content).hexdigest(), boxes, compare.MAX_FILES)
+            rid, name, hashlib.sha256(content).hexdigest(), boxes, compare.MAX_FILES)
     except db.DuplicateCompareFile:
         raise HTTPException(status_code=409, detail="Bu fayl allaqachon yuklangan")
     except db.CompareFileLimit:
         raise HTTPException(status_code=409, detail=f"Ko'pi bilan {compare.MAX_FILES} ta fayl yuklanadi")
-    log.info("compare file by %s [r%s %s]: %d boxes, %d skipped", identity, rid, section, len(boxes), skipped)
-    return {"ok": True, "skipped": skipped, "compare": await compare.compare(rid, section)}
+    log.info("compare file by %s [r%s]: %d boxes, %d skipped", identity, rid, len(boxes), skipped)
+    return {"ok": True, "skipped": skipped, "compare": await compare.compare(rid)}
 
 
 @app.delete("/api/reports/{report_id}/compare/{file_id}")
@@ -714,11 +723,11 @@ async def api_compare_delete(request: Request, report_id: int, file_id: int):
     identity = _auth_or_403(request, state_changing=True)
     rid = await _require_report(report_id)
     try:
-        section = await db.delete_compare_file(rid, file_id)
+        await db.delete_compare_file(rid, file_id)
     except db.CompareFileNotFound:
         raise HTTPException(status_code=404, detail="Fayl topilmadi")
     log.info("compare file %s deleted by %s [r%s]", file_id, identity, rid)
-    return {"ok": True, "compare": await compare.compare(rid, section)}
+    return {"ok": True, "compare": await compare.compare(rid)}
 
 
 @app.get("/api/types")

@@ -91,7 +91,7 @@ recorded and exported but do not move the inventory balance. An optional
 Top or Bizda qoladigan.
 
 **Solishtirish** — compares uploaded box manifests (`.xlsx`, column I code, column J
-weight) with the recorded Top and Bizda weights, separately, per karobka code.
+weight) with the recorded Top + Bizda weights per karobka code; the result downloads as Excel.
 
 **Kargolarga tarqatish** — three tabs:
 

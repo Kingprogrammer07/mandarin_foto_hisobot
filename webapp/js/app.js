@@ -306,7 +306,7 @@
     compareScreen: $("#compareScreen"),
     compareBackBtn: $("#compareBackBtn"),
     compareTitle: $("#compareTitle"),
-    compareTabs: $("#compareTabs"),
+    compareExcel: $("#compareExcel"),
     compareUpload: $("#compareUpload"),
     compareInput: $("#compareInput"),
     compareNote: $("#compareNote"),
@@ -1379,13 +1379,17 @@
   }
 
   // month: "YYYY-MM" for one month, "YYYY" for every month of that year.
-  async function downloadMonthlyExcel(month, btn) {
+  function downloadMonthlyExcel(month, btn) {
+    return downloadExcel(`/api/export/monthly?month=${encodeURIComponent(month)}`, "Oylik hisobot.xlsx", btn);
+  }
+
+  async function downloadExcel(path, fallbackName, btn) {
     if (btn.disabled) return;
     btn.disabled = true;
     btn.setAttribute("aria-busy", "true");
     haptic("select");
     try {
-      const res = await fetch(`/api/export/monthly?month=${encodeURIComponent(month)}`, { headers: authHeaders() });
+      const res = await fetch(path, { headers: authHeaders() });
       if (!res.ok) {
         const json = await res.json().catch(() => ({}));
         throw new Error(formatApiError(json.detail, "Excel yuklab bo'lmadi"));
@@ -1393,7 +1397,7 @@
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement("a");
       a.href = url;
-      a.download = filenameFromDisposition(res.headers.get("content-disposition"), "Oylik hisobot.xlsx");
+      a.download = filenameFromDisposition(res.headers.get("content-disposition"), fallbackName);
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1885,7 +1889,7 @@
           openEntries(section);
         }
       } else if (route.page === "compare") {
-        openCompare(route.section);
+        openCompare();
       } else if (route.page === "activity") {
         openActivity();
       } else {
@@ -2499,19 +2503,10 @@
   els.neededBackdrop.addEventListener("click", closeNeededSheet);
 
   // ---- Solishtirish (uploaded manifests vs Top / Bizda weights) ----
-  const COMPARE_SECTIONS = ["top", "bizda"];
-  const COMPARE_STATUS = {
-    ok: "Teng",
-    less: "Kam",
-    more: "Ko'p",
-    missing: "Hisobotda yo'q",
-    extra: "Excelda yo'q",
-  };
-  let compareSection = "top";
   let compareData = null;
   let compareOnlyDiff = false;
   let compareBusy = false;
-  let compareSeq = 0; // a late answer for another tab or report is dropped
+  let compareSeq = 0; // a late answer for another report is dropped
 
   const compareKg = (v) => (v == null ? "—" : Number(v).toFixed(2));
 
@@ -2522,25 +2517,13 @@
     els.compareRetry.hidden = !retry;
   }
 
-  function openCompare(section) {
-    const next = COMPARE_SECTIONS.includes(section) ? section : "top";
-    if (state.reportId) setRoute(`/report/${state.reportId}/compare/${next}`);
+  function openCompare() {
+    if (state.reportId) setRoute(`/report/${state.reportId}/compare`);
     showScreen("compare");
     document.body.classList.add("locked");
     els.compareTitle.textContent = `Solishtirish · ${state.reportName || ""}`;
     syncBackButton();
-    selectCompareSection(next);
-  }
-
-  function selectCompareSection(section) {
-    compareSection = section;
     compareData = null;
-    els.compareTabs.querySelectorAll("button").forEach((b) => {
-      const on = b.dataset.section === section;
-      b.classList.toggle("is-active", on);
-      b.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    if (state.reportId) setRoute(`/report/${state.reportId}/compare/${section}`, true);
     renderCompare();
     loadCompare();
   }
@@ -2550,7 +2533,7 @@
     const seq = ++compareSeq;
     compareNote("Yuklanmoqda…");
     try {
-      const res = await fetch(`/api/reports/${reportId}/compare?section=${compareSection}`, { headers: authHeaders() });
+      const res = await fetch(`/api/reports/${reportId}/compare`, { headers: authHeaders() });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(formatApiError(json.detail, "Yuklab bo'lmadi"));
       if (seq !== compareSeq) return;
@@ -2566,35 +2549,31 @@
   async function uploadCompareFiles(files) {
     if (compareBusy || !files.length || !state.reportId) return;
     const reportId = state.reportId;
-    const section = compareSection;
     const errors = [];
     let skipped = 0;
     compareBusy = true;
     els.compareUpload.classList.add("is-busy");
-    els.compareTabs.querySelectorAll("button").forEach((b) => { b.disabled = true; });
     compareSeq += 1;
     for (let i = 0; i < files.length; i += 1) {
       compareNote(`Yuklanmoqda: ${i + 1}/${files.length}`);
       const fd = new FormData();
       fd.append("init_data", inTelegram ? tg.initData : "");
-      fd.append("section", section);
       fd.append("file", files[i], files[i].name);
       try {
         const res = await fetch(`/api/reports/${reportId}/compare`, { method: "POST", body: fd });
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json.ok) throw new Error(formatApiError(json.detail, "Yuklab bo'lmadi"));
         skipped += json.skipped || 0;
-        if (state.reportId === reportId && compareSection === section) compareData = json.compare;
+        if (state.reportId === reportId) compareData = json.compare;
       } catch (e) {
         errors.push(`${files[i].name}: ${e instanceof TypeError ? "internet yo'q" : e.message}`);
       }
     }
     compareBusy = false;
     els.compareUpload.classList.remove("is-busy");
-    els.compareTabs.querySelectorAll("button").forEach((b) => { b.disabled = false; });
     if (state.reportId !== reportId || els.compareScreen.hidden) return;
     if (!compareData) await loadCompare(); // nothing was stored and the first load was dropped
-    if (state.reportId !== reportId || compareSection !== section) return;
+    if (state.reportId !== reportId) return;
     renderCompare();
     if (skipped) errors.push(`${skipped} ta og'irlik kodsiz yoki musbat emas, hisobga olinmadi`);
     compareNote(errors.join("\n"), errors.length > 0, !compareData);
@@ -2604,9 +2583,8 @@
 
   async function deleteCompareFile(file) {
     const reportId = state.reportId;
-    const section = compareSection;
     if (compareBusy || !(await confirmDialog(`"${file.name}" o'chirilsinmi?`))) return;
-    if (compareBusy || state.reportId !== reportId || compareSection !== section) return;
+    if (compareBusy || state.reportId !== reportId) return;
     const seq = ++compareSeq;
     compareBusy = true;
     try {
@@ -2653,7 +2631,7 @@
     code.textContent = row.code || "Kodsiz";
     const pill = document.createElement("span");
     pill.className = `compare-pill compare-pill--${row.status}`;
-    pill.textContent = COMPARE_STATUS[row.status] || row.status;
+    pill.textContent = row.label;
     code.appendChild(pill);
     tr.appendChild(code);
     const diff = `${row.diff > 0 ? "+" : ""}${compareKg(row.diff)}`;
@@ -2671,6 +2649,7 @@
     const different = rows.filter((r) => r.status !== "ok");
     els.compareFiles.replaceChildren(...((data && data.files) || []).map(compareFileRow));
     els.compareResult.hidden = !rows.length;
+    els.compareExcel.hidden = !rows.length;
     els.compareEmpty.hidden = !data || rows.length > 0;
     if (!rows.length) return;
     els.compareExcelTotal.textContent = `${compareKg(data.excel_total)} kg`;
@@ -2689,13 +2668,11 @@
     els.compareNoDiff.hidden = shown.length > 0;
   }
 
-  els.menuCompareBtn.addEventListener("click", () => openCompare("top"));
+  els.menuCompareBtn.addEventListener("click", openCompare);
   els.compareBackBtn.addEventListener("click", showMenu);
   els.compareRetry.addEventListener("click", loadCompare);
-  els.compareTabs.addEventListener("click", (e) => {
-    const btn = closestNode(e.target, "button[data-section]");
-    if (btn && !compareBusy && btn.dataset.section !== compareSection) selectCompareSection(btn.dataset.section);
-  });
+  els.compareExcel.addEventListener("click", () =>
+    downloadExcel(`/api/reports/${state.reportId}/compare/excel`, "Solishtirish.xlsx", els.compareExcel));
   els.compareUpload.addEventListener("click", () => els.compareInput.click());
   els.compareInput.addEventListener("change", () => {
     const files = [...els.compareInput.files];

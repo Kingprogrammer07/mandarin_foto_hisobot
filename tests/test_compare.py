@@ -56,9 +56,8 @@ def _client(auth: bool = True) -> httpx.AsyncClient:
     return client
 
 
-async def _upload(client, rid, content, section="top", name="a.xlsx", **kw):
-    return await client.post(
-        f"/api/reports/{rid}/compare", data={"section": section}, files={"file": (name, content)}, **kw)
+async def _upload(client, rid, content, name="a.xlsx", **kw):
+    return await client.post(f"/api/reports/{rid}/compare", files={"file": (name, content)}, **kw)
 
 
 async def _entry(rid, section, code, kg):
@@ -137,41 +136,79 @@ def test_size_limits(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_files_and_entries_are_summed_per_section(isolated_db):
+async def test_top_and_bizda_are_compared_together(isolated_db):
     await db.init()
     rid = (await db.create_report("R"))["id"]
-    for section, code, kg in (("top", "2", 20), ("top", " 2 ", 16.8), ("top", "9", 8), ("top", "10", 5),
-                              ("bizda", "2", 100), ("bizda", "", 3), ("topchiqgan", "2", 50), ("chiqgan", "2", 50)):
+    for section, code, kg in (("top", "2", 20), ("bizda", " 2 ", 16.8), ("top", "9", 8), ("bizda", "10", 5),
+                              ("bizda", "", 3), ("topchiqgan", "2", 50), ("chiqgan", "2", 50)):
         await _entry(rid, section, code, kg)
     gone = await _entry(rid, "top", "2", 1000)
     await db.delete_entry(rid, gone)
 
     async with _client() as c:
-        res = await c.get(f"/api/reports/{rid}/compare", params={"section": "top"})
+        res = await c.get(f"/api/reports/{rid}/compare")
         assert res.json()["files"] == [] and res.json()["rows"] == []
 
         assert (await _upload(c, rid, _book([(2, 17, 3), (10, 6, 2), (5, 12, 1)]))).status_code == 200
         res = await _upload(c, rid, _book([(2, 20, 4)]), name="C:\\x\\b.xlsx")
         assert res.status_code == 200
         data = res.json()["compare"]
-        assert [f["name"] for f in data["files"]] == ["a.xlsx", "b.xlsx"]
-        assert [(r["code"], r["excel"], r["ours"], r["diff"], r["status"]) for r in data["rows"]] == [
-            ("2", 37.0, 36.8, -0.2, "ok"),
-            ("5", 12.0, None, -12.0, "missing"),
-            ("9", None, 8.0, 8.0, "extra"),
-            ("10", 6.0, 5.0, -1.0, "less"),
+        assert [x["name"] for x in data["files"]] == ["a.xlsx", "b.xlsx"]
+        assert [(r["code"], r["excel"], r["ours"], r["diff"], r["label"]) for r in data["rows"]] == [
+            ("2", 37.0, 36.8, -0.2, "Teng"),
+            ("5", 12.0, None, -12.0, "Hisobotda yo'q"),
+            ("9", None, 8.0, 8.0, "Excelda yo'q"),
+            ("10", 6.0, 5.0, -1.0, "Kam"),
+            ("", None, 3.0, 3.0, "Excelda yo'q"),
         ]
-        assert (data["excel_total"], data["ours_total"]) == (55.0, 49.8)
-
-        # the other section has its own files and its own entries
-        assert (await c.get(f"/api/reports/{rid}/compare", params={"section": "bizda"})).json()["files"] == []
-        data = (await _upload(c, rid, _book([(2, 99, 1)]), section="bizda")).json()["compare"]
-        assert [(r["code"], r["status"]) for r in data["rows"]] == [("2", "more"), ("", "extra")]
+        assert (data["excel_total"], data["ours_total"]) == (55.0, 52.8)
 
         # deleting a file takes its weights out again
-        top = (await c.get(f"/api/reports/{rid}/compare", params={"section": "top"})).json()
-        res = await c.delete(f"/api/reports/{rid}/compare/{top['files'][1]['id']}")
+        res = await c.delete(f"/api/reports/{rid}/compare/{data['files'][1]['id']}")
         assert res.json()["compare"]["rows"][0]["excel"] == 17.0
+
+
+@pytest.mark.asyncio
+async def test_old_per_section_copies_count_once(isolated_db):
+    """Files uploaded to both tabs before Top and Bizda were merged."""
+    await db.init()
+    rid = (await db.create_report("R"))["id"]
+    async with db._db() as c:
+        for section in ("top", "bizda"):
+            await c.execute(
+                "INSERT INTO compare_files(report_id, section, name, sha256, boxes, created_at)"
+                " VALUES(?, ?, 'a.xlsx', 'same', '{\"2\": 17.0}', 1)", (rid, section))
+    data = await compare.compare(rid)
+    assert len(data["files"]) == 1 and data["excel_total"] == 17.0
+    with pytest.raises(db.DuplicateCompareFile):
+        await db.add_compare_file(rid, "a.xlsx", "same", {"2": 17.0}, 5)
+    await db.delete_compare_file(rid, data["files"][0]["id"])
+    assert await db.list_compare_files(rid) == []
+    with pytest.raises(db.CompareFileNotFound):
+        await db.delete_compare_file(rid, data["files"][0]["id"])
+
+
+@pytest.mark.asyncio
+async def test_excel_export(isolated_db):
+    await db.init()
+    rid = (await db.create_report('=M1/"x"'))["id"]
+    for section, code, kg in (("top", "2", 10), ("bizda", "2", 6), ("top", "=1+1", 4)):
+        await _entry(rid, section, code, kg)
+    async with _client() as c:
+        await _upload(c, rid, _book([(2, 17, 3), (5, 12, 1)]))
+        res = await c.get(f"/api/reports/{rid}/compare/excel")
+    assert res.status_code == 200
+    assert "SOLISHTIRISH.xlsx" in res.headers["content-disposition"]
+    assert compare._filename('=M1/"x"') == "=M1 x SOLISHTIRISH.xlsx"
+    ws = openpyxl.load_workbook(io.BytesIO(res.content)).active
+    rows = list(ws.iter_rows(values_only=True))
+    assert rows[0][0].startswith('=M1/"x": solishtirish (1 ta Excel')
+    assert rows[1] == ("Karobka kodi", "Excel (kg)", "Hisobot (kg)", "Farq (kg)", "Holat")
+    assert rows[2] == ("2", 17, 16, "=C3-B3", "Kam")
+    assert rows[3] == ("5", 12, None, "=C4-B4", "Hisobotda yo'q")
+    assert rows[4] == ("=1+1", None, 4, "=C5-B5", "Excelda yo'q")
+    assert rows[5][:4] == ("JAMI", "=SUM(B3:B5)", "=SUM(C3:C5)", "=SUM(D3:D5)")
+    assert ws["A1"].data_type == ws["A5"].data_type == "s"
 
 
 @pytest.mark.parametrize("ours, status", [(10.5, "ok"), (9.5, "ok"), (10.51, "more"), (9.49, "less")])
@@ -185,16 +222,14 @@ async def test_upload_validation(isolated_db, monkeypatch):
     rid = (await db.create_report("R"))["id"]
     book = _book([(1, 10, 2)])
     async with _client() as c:
-        assert (await _upload(c, rid, book, section="chiqgan")).status_code == 400
         assert (await _upload(c, rid, book, name="a.xls")).status_code == 400
         assert (await _upload(c, rid, b"junk")).status_code == 400
         assert (await _upload(c, 9999, book)).status_code == 404
-        assert (await c.post(f"/api/reports/{rid}/compare", data={"section": "top"})).status_code == 422
-        assert (await c.get(f"/api/reports/{rid}/compare")).status_code == 400
+        assert (await c.post(f"/api/reports/{rid}/compare", data={"x": "y"})).status_code == 422
+        assert (await c.get(f"/api/reports/{rid}/compare/excel")).status_code == 404  # nothing uploaded
 
         assert (await _upload(c, rid, book)).status_code == 200
         assert (await _upload(c, rid, book, name="renamed.xlsx")).status_code == 409  # same file twice
-        assert (await _upload(c, rid, book, section="bizda")).status_code == 200
 
         monkeypatch.setattr(compare, "MAX_FILES", 1)
         assert (await _upload(c, rid, _book([(3, 1, 1)]))).status_code == 409
@@ -209,7 +244,8 @@ async def test_auth_csrf_and_ownership(isolated_db):
     b = (await db.create_report("B"))["id"]
     book = _book([(1, 10, 2)])
     async with _client(auth=False) as c:
-        assert (await c.get(f"/api/reports/{a}/compare", params={"section": "top"})).status_code == 403
+        assert (await c.get(f"/api/reports/{a}/compare")).status_code == 403
+        assert (await c.get(f"/api/reports/{a}/compare/excel")).status_code == 403
         assert (await _upload(c, a, book)).status_code == 403
         assert (await c.delete(f"/api/reports/{a}/compare/1")).status_code == 403
     async with _client() as c:
@@ -231,9 +267,9 @@ async def test_existing_database_and_prune(isolated_db, monkeypatch):
     await db.init()
     assert (await db.get_inventory(old))["AKB"] == 10
 
-    await db.add_compare_file(old, "top", "a.xlsx", "x", {"1": 1.0}, 5)
+    await db.add_compare_file(old, "a.xlsx", "x", {"1": 1.0}, 5)
     monkeypatch.setattr(db, "MAX_REPORTS", 1)
     new = (await db.create_report("New"))["id"]
-    await db.add_compare_file(new, "top", "a.xlsx", "x", {"1": 1.0}, 5)
-    assert await db.list_compare_files(old, "top") == []
-    assert len(await db.list_compare_files(new, "top")) == 1
+    await db.add_compare_file(new, "a.xlsx", "x", {"1": 1.0}, 5)
+    assert await db.list_compare_files(old) == []
+    assert len(await db.list_compare_files(new)) == 1
