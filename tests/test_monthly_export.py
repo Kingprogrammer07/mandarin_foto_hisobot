@@ -166,6 +166,18 @@ async def test_all_months_excel(isolated_db):
 
 
 @pytest.mark.asyncio
+async def test_cargo_name_is_never_a_formula(isolated_db):
+    await db.init()
+    rid = await _report("Formula", datetime(2026, 11, 15, tzinfo=TZ))
+    await _bizda(rid, 50, 1)
+    await _reys(rid, "=1+1", 20)
+    content, _ = await monthly_export.build_month_excel("2026-11")
+    ws = openpyxl.load_workbook(io.BytesIO(content)).active
+    cell = next(c for c in ws["A"] if c.value == "=1+1")
+    assert cell.data_type != "f"
+
+
+@pytest.mark.asyncio
 async def test_report_without_entries(isolated_db):
     await db.init()
     await _report("Empty", datetime(2026, 11, 15, tzinfo=TZ))

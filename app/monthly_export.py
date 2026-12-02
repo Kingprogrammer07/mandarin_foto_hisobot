@@ -133,7 +133,9 @@ def _write_body(ws: Worksheet, first_row: int, cargos: list[str], months: list[T
     last_col = 1 + 2 * len(months) + (2 if grand_total else 0)
     row = first_row
     for cargo in cargos:
-        ws.cell(row, 1).value = cargo.upper()
+        label = ws.cell(row, 1)
+        label.value = cargo.upper()
+        label.data_type = "s"  # an admin-typed name starting with "=" must stay text
         for col, totals in zip(month_cols, months):
             clean, total = totals.get(cargo, (0.0, 0.0))
             ws.cell(row, col).value = clean
