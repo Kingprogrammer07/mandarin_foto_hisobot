@@ -302,6 +302,26 @@
     obshiyBackBtn: $("#obshiyBackBtn"),
     obshiyTopBtn: $("#obshiyTopBtn"),
     obshiyNeededBtn: $("#obshiyNeededBtn"),
+    menuCompareBtn: $("#menuCompareBtn"),
+    compareScreen: $("#compareScreen"),
+    compareBackBtn: $("#compareBackBtn"),
+    compareTitle: $("#compareTitle"),
+    compareTabs: $("#compareTabs"),
+    compareUpload: $("#compareUpload"),
+    compareInput: $("#compareInput"),
+    compareNote: $("#compareNote"),
+    compareRetry: $("#compareRetry"),
+    compareFiles: $("#compareFiles"),
+    compareEmpty: $("#compareEmpty"),
+    compareResult: $("#compareResult"),
+    compareExcelTotal: $("#compareExcelTotal"),
+    compareOursTotal: $("#compareOursTotal"),
+    compareDiffTotal: $("#compareDiffTotal"),
+    compareHint: $("#compareHint"),
+    compareAll: $("#compareAll"),
+    compareDiff: $("#compareDiff"),
+    compareRows: $("#compareRows"),
+    compareNoDiff: $("#compareNoDiff"),
     neededCount: $("#neededCount"),
     neededBackdrop: $("#neededBackdrop"),
     neededSheet: $("#neededSheet"),
@@ -594,6 +614,7 @@
     return (
       sheetOpen ||
       !els.homeScreen.hidden || !els.menuScreen.hidden || !els.obshiyScreen.hidden ||
+      !els.compareScreen.hidden ||
       !els.topScreen.hidden || !els.entriesScreen.hidden || !els.activityScreen.hidden ||
       !els.camModal.hidden || !els.lightbox.hidden ||
       !els.nameSheet.hidden || !els.setSheet.hidden || !els.outboxSheet.hidden || !els.entryActSheet.hidden ||
@@ -639,6 +660,7 @@
     if (!els.entriesScreen.hidden) { closeEntries(); return; }   // viewer → form
     if (!els.topScreen.hidden) { formBack(); return; }           // form → Obshiy submenu
     if (!els.obshiyScreen.hidden) { showMenu(); return; }        // Obshiy → report menu
+    if (!els.compareScreen.hidden) { showMenu(); return; }       // compare → report menu
     if (!els.menuScreen.hidden) { showHome(); return; }          // menu → reports list
     if (state.reportId && els.homeScreen.hidden) { showMenu(); return; } // work area → menu
   }
@@ -1811,12 +1833,13 @@
   }
 
   // Only one report-level screen is visible at a time: 'menu' | 'obshiy' |
-  // 'top' (or null to reveal the work area behind them).
+  // 'top' | 'compare' (or null to reveal the work area behind them).
   function showScreen(which) {
     if (which !== null) document.body.classList.remove("work-open");
     els.menuScreen.hidden = which !== "menu";
     els.obshiyScreen.hidden = which !== "obshiy";
     els.topScreen.hidden = which !== "top";
+    els.compareScreen.hidden = which !== "compare";
     els.entriesScreen.hidden = true; // leaf overlay — drop it on any nav change
   }
 
@@ -1827,6 +1850,7 @@
       els.menuScreen.hidden &&
       els.obshiyScreen.hidden &&
       els.topScreen.hidden &&
+      els.compareScreen.hidden &&
       els.entriesScreen.hidden
     );
   }
@@ -1860,6 +1884,8 @@
           openWork(section === "adjust" ? "lost" : "report");
           openEntries(section);
         }
+      } else if (route.page === "compare") {
+        openCompare(route.section);
       } else if (route.page === "activity") {
         openActivity();
       } else {
@@ -2471,6 +2497,213 @@
   els.neededAddBtn.addEventListener("click", addNeededBoxes);
   els.neededClose.addEventListener("click", closeNeededSheet);
   els.neededBackdrop.addEventListener("click", closeNeededSheet);
+
+  // ---- Solishtirish (uploaded manifests vs Top / Bizda weights) ----
+  const COMPARE_SECTIONS = ["top", "bizda"];
+  const COMPARE_STATUS = {
+    ok: "Teng",
+    less: "Kam",
+    more: "Ko'p",
+    missing: "Hisobotda yo'q",
+    extra: "Excelda yo'q",
+  };
+  let compareSection = "top";
+  let compareData = null;
+  let compareOnlyDiff = false;
+  let compareBusy = false;
+  let compareSeq = 0; // a late answer for another tab or report is dropped
+
+  const compareKg = (v) => (v == null ? "—" : Number(v).toFixed(2));
+
+  function compareNote(text, isError, retry) {
+    els.compareNote.textContent = text;
+    els.compareNote.hidden = !text;
+    els.compareNote.classList.toggle("is-error", !!isError);
+    els.compareRetry.hidden = !retry;
+  }
+
+  function openCompare(section) {
+    const next = COMPARE_SECTIONS.includes(section) ? section : "top";
+    if (state.reportId) setRoute(`/report/${state.reportId}/compare/${next}`);
+    showScreen("compare");
+    document.body.classList.add("locked");
+    els.compareTitle.textContent = `Solishtirish · ${state.reportName || ""}`;
+    syncBackButton();
+    selectCompareSection(next);
+  }
+
+  function selectCompareSection(section) {
+    compareSection = section;
+    compareData = null;
+    els.compareTabs.querySelectorAll("button").forEach((b) => {
+      const on = b.dataset.section === section;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if (state.reportId) setRoute(`/report/${state.reportId}/compare/${section}`, true);
+    renderCompare();
+    loadCompare();
+  }
+
+  async function loadCompare() {
+    const reportId = state.reportId;
+    const seq = ++compareSeq;
+    compareNote("Yuklanmoqda…");
+    try {
+      const res = await fetch(`/api/reports/${reportId}/compare?section=${compareSection}`, { headers: authHeaders() });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(json.detail, "Yuklab bo'lmadi"));
+      if (seq !== compareSeq) return;
+      compareData = json;
+      compareNote("");
+      renderCompare();
+    } catch (e) {
+      if (seq !== compareSeq) return;
+      compareNote(e instanceof TypeError ? "Internet yo'q." : e.message, true, true);
+    }
+  }
+
+  async function uploadCompareFiles(files) {
+    if (compareBusy || !files.length || !state.reportId) return;
+    const reportId = state.reportId;
+    const section = compareSection;
+    const errors = [];
+    let skipped = 0;
+    compareBusy = true;
+    els.compareUpload.classList.add("is-busy");
+    els.compareTabs.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    compareSeq += 1;
+    for (let i = 0; i < files.length; i += 1) {
+      compareNote(`Yuklanmoqda: ${i + 1}/${files.length}`);
+      const fd = new FormData();
+      fd.append("init_data", inTelegram ? tg.initData : "");
+      fd.append("section", section);
+      fd.append("file", files[i], files[i].name);
+      try {
+        const res = await fetch(`/api/reports/${reportId}/compare`, { method: "POST", body: fd });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.ok) throw new Error(formatApiError(json.detail, "Yuklab bo'lmadi"));
+        skipped += json.skipped || 0;
+        if (state.reportId === reportId && compareSection === section) compareData = json.compare;
+      } catch (e) {
+        errors.push(`${files[i].name}: ${e instanceof TypeError ? "internet yo'q" : e.message}`);
+      }
+    }
+    compareBusy = false;
+    els.compareUpload.classList.remove("is-busy");
+    els.compareTabs.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    if (state.reportId !== reportId || els.compareScreen.hidden) return;
+    if (!compareData) await loadCompare(); // nothing was stored and the first load was dropped
+    if (state.reportId !== reportId || compareSection !== section) return;
+    renderCompare();
+    if (skipped) errors.push(`${skipped} ta og'irlik kodsiz yoki musbat emas, hisobga olinmadi`);
+    compareNote(errors.join("\n"), errors.length > 0, !compareData);
+    if (errors.length) haptic("rigid");
+    else showToast("Yuklandi ✓");
+  }
+
+  async function deleteCompareFile(file) {
+    const reportId = state.reportId;
+    const section = compareSection;
+    if (compareBusy || !(await confirmDialog(`"${file.name}" o'chirilsinmi?`))) return;
+    if (compareBusy || state.reportId !== reportId || compareSection !== section) return;
+    const seq = ++compareSeq;
+    compareBusy = true;
+    try {
+      const res = await fetch(`/api/reports/${reportId}/compare/${file.id}`, { method: "DELETE", headers: authHeaders() });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(formatApiError(json.detail, "O'chirib bo'lmadi"));
+      if (seq !== compareSeq) return;
+      compareData = json.compare;
+      compareNote("");
+      renderCompare();
+      showToast("O'chirildi");
+    } catch (e) {
+      showToast(e instanceof TypeError ? "Internet yo'q. Qayta urinib ko'ring." : e.message, true);
+      haptic("rigid");
+    } finally {
+      compareBusy = false;
+    }
+  }
+
+  function compareFileRow(file) {
+    const li = document.createElement("li");
+    li.className = "needed-row";
+    const text = document.createElement("div");
+    text.className = "needed-row__code";
+    text.textContent = file.name;
+    const sub = document.createElement("div");
+    sub.className = "compare-sub";
+    sub.textContent = `${file.boxes} ta karobka · ${compareKg(file.weight)} kg · ${fmtTs(file.created_at)}`;
+    text.appendChild(sub);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "needed-row__btn needed-row__btn--del";
+    del.setAttribute("aria-label", `${file.name}: o'chirish`);
+    del.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>';
+    del.addEventListener("click", () => deleteCompareFile(file));
+    li.append(text, del);
+    return li;
+  }
+
+  function compareResultRow(row) {
+    const tr = document.createElement("tr");
+    const code = document.createElement("th");
+    code.scope = "row";
+    code.textContent = row.code || "Kodsiz";
+    const pill = document.createElement("span");
+    pill.className = `compare-pill compare-pill--${row.status}`;
+    pill.textContent = COMPARE_STATUS[row.status] || row.status;
+    code.appendChild(pill);
+    tr.appendChild(code);
+    const diff = `${row.diff > 0 ? "+" : ""}${compareKg(row.diff)}`;
+    [compareKg(row.excel), compareKg(row.ours), diff].forEach((value) => {
+      const td = document.createElement("td");
+      td.textContent = value;
+      tr.appendChild(td);
+    });
+    return tr;
+  }
+
+  function renderCompare() {
+    const data = compareData;
+    const rows = (data && data.rows) || [];
+    const different = rows.filter((r) => r.status !== "ok");
+    els.compareFiles.replaceChildren(...((data && data.files) || []).map(compareFileRow));
+    els.compareResult.hidden = !rows.length;
+    els.compareEmpty.hidden = !data || rows.length > 0;
+    if (!rows.length) return;
+    els.compareExcelTotal.textContent = `${compareKg(data.excel_total)} kg`;
+    els.compareOursTotal.textContent = `${compareKg(data.ours_total)} kg`;
+    const total = data.ours_total - data.excel_total;
+    els.compareDiffTotal.textContent = `${total > 0 ? "+" : ""}${compareKg(total)} kg`;
+    els.compareHint.textContent = `${data.tolerance} kg gacha farq teng hisoblanadi.`;
+    els.compareAll.textContent = `Hammasi (${rows.length})`;
+    els.compareDiff.textContent = `Farqlilar (${different.length})`;
+    [[els.compareAll, !compareOnlyDiff], [els.compareDiff, compareOnlyDiff]].forEach(([b, on]) => {
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    const shown = compareOnlyDiff ? different : rows;
+    els.compareRows.replaceChildren(...shown.map(compareResultRow));
+    els.compareNoDiff.hidden = shown.length > 0;
+  }
+
+  els.menuCompareBtn.addEventListener("click", () => openCompare("top"));
+  els.compareBackBtn.addEventListener("click", showMenu);
+  els.compareRetry.addEventListener("click", loadCompare);
+  els.compareTabs.addEventListener("click", (e) => {
+    const btn = closestNode(e.target, "button[data-section]");
+    if (btn && !compareBusy && btn.dataset.section !== compareSection) selectCompareSection(btn.dataset.section);
+  });
+  els.compareUpload.addEventListener("click", () => els.compareInput.click());
+  els.compareInput.addEventListener("change", () => {
+    const files = [...els.compareInput.files];
+    els.compareInput.value = ""; // the same file can be picked again
+    uploadCompareFiles(files);
+  });
+  els.compareAll.addEventListener("click", () => { compareOnlyDiff = false; renderCompare(); });
+  els.compareDiff.addEventListener("click", () => { compareOnlyDiff = true; renderCompare(); });
 
   // ---- Entries filter & sort state ----
   const entriesFilterState = {
@@ -5888,7 +6121,7 @@
     else if (!els.activityScreen.hidden) closeActivity();
     else if (!els.entriesScreen.hidden) closeEntries();
     else if (!els.topScreen.hidden) formBack();
-    else if (!els.obshiyScreen.hidden) showMenu();
+    else if (!els.obshiyScreen.hidden || !els.compareScreen.hidden) showMenu();
     else if (!els.menuScreen.hidden) showHome();
   });
 

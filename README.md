@@ -90,6 +90,9 @@ recorded and exported but do not move the inventory balance. An optional
 **Kerakli karobkalar** list per report warns when a listed karobka code is saved in
 Top or Bizda qoladigan.
 
+**Solishtirish** — compares uploaded box manifests (`.xlsx`, column I code, column J
+weight) with the recorded Top and Bizda weights, separately, per karobka code.
+
 **Kargolarga tarqatish** — three tabs:
 
 - *Reys hisoboti* — up to 10 photos, searchable tovar turi (custom types can be

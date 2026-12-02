@@ -24,6 +24,7 @@ reys_hisoboti_v2/
 │   ├── __init__.py
 │   ├── __main__.py          # Yagona jarayon: FastAPI + aiogram bot + outbox worker
 │   ├── bot.py               # aiogram 3 bot (IsAdmin filtri, WebAppInfo tugmasi)
+│   ├── compare.py           # Yuklangan Excel bilan Top / Bizda og'irliklarini solishtirish
 │   ├── config.py            # .env o'qish, sozlamalar va kanallar xaritasi
 │   ├── db.py                # Asinxron SQLite (aiosqlite) orqali hisobotlar va balans
 │   ├── excel_export.py      # Excel (kargo, obshiy, umumiy, filtr) va Word (docx) eksport
@@ -40,6 +41,7 @@ reys_hisoboti_v2/
 │   └── storage_migrate.py   # Lokal rasmlarni R2 ga xavfsiz ko'chirish vositasi (Zero Data Loss)
 ├── tests/                   # Pytest avtomatlashtirilgan testlar to'plami
 │   ├── test_archive_years.py
+│   ├── test_compare.py
 │   ├── test_db_and_storage.py
 │   ├── test_entries_data.py
 │   ├── test_migrate.py
@@ -106,6 +108,7 @@ reys_hisoboti_v2/
 - **`send_queue`**: holatlar — `pending`, `sent`, `canceled`.
 - **`app_settings`**: kalit/qiymat sozlamalari (`last_filter_channel`, `archive_year_closed:{yil}`).
 - **`needed_boxes`**: reys bo'yicha kerakli karobka kodlari (GG bo'limi).
+- **`compare_files`**: solishtirish uchun yuklangan fayllar (II bo'limi).
 - **Balans qoidasi**:
   - `reys`: Sof vazn $\text{net} = \text{weight} - \text{coefficient}$. Faqat `net` inventarga qo'shiladi.
   - `adjust`: Bir tovar turidan boshqasiga vazn ko'chiradi. Agar qoldiq yetmasa `InsufficientStock` (409) beradi.
@@ -129,7 +132,7 @@ reys_hisoboti_v2/
 - `test_migrate.py` — R2 xavfsiz migratsiyasi, ma'lumotlar saqlanishi va unmigrated rasmlar tekshiruvi.
 - `test_server_api.py` — FastAPI marshrutlari, rasmli multipart yuborish, Excel/DOCX eksporti va xavfsizlik (CSRF/Origin) sinovlari.
 - `test_entries_data.py` — yozuvlar ro'yxati ma'lumotlari; `test_webp_conversion.py` — WebP konvertatsiya sinovlari.
-- `test_monthly_export.py` — oylik Excel; `test_needed_boxes.py` — kerakli karobkalar; `test_archive_years.py` — yil papkalari. Faqat shu uch fayl vaqtinchalik baza ishlatadi.
+- `test_monthly_export.py` — oylik Excel; `test_needed_boxes.py` — kerakli karobkalar; `test_archive_years.py` — yil papkalari; `test_compare.py` — solishtirish. Faqat shu to'rt fayl vaqtinchalik baza ishlatadi.
 
 ### F. Ishlash Unumdorligi (Performance Tuning)
 - SQLite PRAGMAlari: `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`, `cache_size=-64000`, `temp_store=MEMORY`.
@@ -650,6 +653,16 @@ reys_hisoboti_v2/
 - **Frontend**: `archiveRootView`, `yearFolderTile`, `yearFolderView`, `setArchiveYear`, `closedYears`. Ochiq turgan sahifada avtomatik yopilish ro'yxat qayta yuklanganda ko'rinadi.
 - "Oxirgi 3 ta" reys yopilgan yilniki bo'lsa ham yuqorida qoladi; Excelga kiradi.
 - **Testlar**: `tests/test_archive_years.py`. Aktivlar `?v=archiveyears1`.
+
+---
+
+### II. Solishtirish (2026-12-02)
+- **Talab**: har reysda Excel manifestlardagi karobka og'irliklarini (I = kod, J = kg) Top va Bizda yozuvlari bilan alohida-alohida solishtirish; bir nechta fayldagi bir xil kodlar qo'shiladi (17 + 20 = 37).
+- **Backend** (`app/compare.py`): `parse_boxes` (birlashtirilgan J, takroriy sarlavha, matnli son, fayl cheklovlari), `compare`. `db.py`: `compare_files` jadvali (additiv), `box_weights`, `_prune` da tozalash.
+- **API**: `GET /api/reports/{id}/compare?section=top|bizda`, `POST` (multipart `file`, `section`), `DELETE .../compare/{file_id}`. 400 buzuq/noto'g'ri fayl, 409 takroriy fayl yoki 50 limit, 413 10 MB dan katta, 404 boshqa reys fayli.
+- **Frontend**: `#compareScreen`, `openCompare`, `uploadCompareFiles`, `renderCompare`; fayllar ketma-ket yuklanadi, xatolar fayl nomi bilan ko'rsatiladi.
+- J qiymati har qatorda takrorlangan (birlashtirilmagan) Excel'da og'irlik ko'p marta qo'shiladi — manifestda J karobkada bitta bo'lishi shart.
+- Hali serverga tushmagan oflayn yozuvlar hisobga kirmaydi. **Testlar**: `tests/test_compare.py`.
 
 ---
 

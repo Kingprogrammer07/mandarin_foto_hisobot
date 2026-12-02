@@ -13,6 +13,7 @@ All database queries are non-blocking async with WAL mode and asyncio serializat
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
 from contextlib import asynccontextmanager
@@ -70,6 +71,18 @@ class NeededBoxNotFound(Exception):
 
 
 class NeededBoxLimit(Exception):
+    pass
+
+
+class CompareFileNotFound(Exception):
+    pass
+
+
+class CompareFileLimit(Exception):
+    pass
+
+
+class DuplicateCompareFile(Exception):
     pass
 
 
@@ -272,6 +285,17 @@ async def init() -> None:
                  code       TEXT NOT NULL,
                  created_at INTEGER NOT NULL,
                  UNIQUE(report_id, code))"""
+        )
+        await c.execute(
+            """CREATE TABLE IF NOT EXISTS compare_files(
+                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                 report_id  INTEGER NOT NULL,
+                 section    TEXT NOT NULL,
+                 name       TEXT NOT NULL,
+                 sha256     TEXT NOT NULL,
+                 boxes      TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 UNIQUE(report_id, section, sha256))"""
         )
 
         fin = "({c} IS NOT NULL AND {c} > -1e308 AND {c} < 1e308)"
@@ -534,6 +558,7 @@ async def _prune(c: aiosqlite.Connection) -> None:
     await c.execute(f"DELETE FROM activity WHERE report_id IN ({placeholders})", old_ids)
     await c.execute(f"DELETE FROM inventory WHERE report_id IN ({placeholders})", old_ids)
     await c.execute(f"DELETE FROM needed_boxes WHERE report_id IN ({placeholders})", old_ids)
+    await c.execute(f"DELETE FROM compare_files WHERE report_id IN ({placeholders})", old_ids)
     await c.execute(f"DELETE FROM reports WHERE id IN ({placeholders})", old_ids)
 
 
@@ -688,6 +713,64 @@ async def delete_needed_box(report_id: int, box_id: int) -> None:
         cur = await c.execute("DELETE FROM needed_boxes WHERE id = ? AND report_id = ?", (box_id, report_id))
         if not cur.rowcount:
             raise NeededBoxNotFound(box_id)
+
+
+# --------------------------------------------------------------------------
+# Solishtirish (uploaded manifests; only code -> kg is kept, not the file)
+# --------------------------------------------------------------------------
+async def list_compare_files(report_id: int, section: str) -> list[dict]:
+    async with _db() as c:
+        async with c.execute(
+            "SELECT id, name, boxes, created_at FROM compare_files WHERE report_id = ? AND section = ? ORDER BY id",
+            (report_id, section),
+        ) as cur:
+            return [{**dict(r), "boxes": json.loads(r["boxes"])} for r in await cur.fetchall()]
+
+
+async def add_compare_file(report_id: int, section: str, name: str, sha256: str,
+                           boxes: dict[str, float], limit: int) -> int:
+    async with _db() as c:
+        async with c.execute(
+            "SELECT COUNT(*) AS n FROM compare_files WHERE report_id = ? AND section = ?", (report_id, section)
+        ) as cur:
+            if (await cur.fetchone())["n"] >= limit:
+                raise CompareFileLimit()
+        cur = await c.execute(
+            """INSERT OR IGNORE INTO compare_files(report_id, section, name, sha256, boxes, created_at)
+               VALUES(?, ?, ?, ?, ?, ?)""",
+            (report_id, section, name, sha256, json.dumps(boxes, ensure_ascii=False), int(time.time())),
+        )
+        if not cur.rowcount:
+            raise DuplicateCompareFile(name)
+        return cur.lastrowid
+
+
+async def delete_compare_file(report_id: int, file_id: int) -> str:
+    """Delete one uploaded file and return the section it belonged to."""
+    async with _db() as c:
+        async with c.execute(
+            "SELECT section FROM compare_files WHERE id = ? AND report_id = ?", (file_id, report_id)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise CompareFileNotFound(file_id)
+        await c.execute("DELETE FROM compare_files WHERE id = ?", (file_id,))
+        return row["section"]
+
+
+async def box_weights(report_id: int, action: str) -> dict[str, float]:
+    """Recorded kg per karobka code of one obshiy section; '' = no code."""
+    async with _db() as c:
+        async with c.execute(
+            "SELECT tovar_turi, weight FROM activity WHERE report_id = ? AND action = ? AND deleted_at IS NULL",
+            (report_id, action),
+        ) as cur:
+            rows = await cur.fetchall()
+    totals: dict[str, float] = {}
+    for r in rows:
+        code = normalize_box_code(r["tovar_turi"])
+        totals[code] = round(totals.get(code, 0.0) + float(r["weight"] or 0), 4)
+    return totals
 
 
 async def list_types() -> dict:

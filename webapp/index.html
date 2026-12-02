@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#ffffff" id="themeColor" />
   <title>Reys hisoboti</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/css/styles.css?v=archiveyears1" />
+  <link rel="stylesheet" href="/css/styles.css?v=compare1" />
 </head>
 <body>
   <!-- Fixed App Background (Video / Image / Glassmorphism Overlay) -->
@@ -419,6 +419,56 @@
             <svg viewBox="0 0 24 24" class="ic"><path d="M12 3 7 8h3v6h4V8h3l-5-5ZM5 18h14v2H5z"/></svg>
             <span>Excel</span>
           </button>
+        </div>
+        <div class="menu-row">
+          <button type="button" class="menu-btn" id="menuCompareBtn">
+            <span class="menu-btn__ic">
+              <svg viewBox="0 0 24 24" class="ic"><path d="M9 4v16H3V4h6Zm-2 2H5v12h2V6Zm14-2v16h-6V4h6Zm-2 2h-2v12h2V6Zm-8-4h2v20h-2V2Z"/></svg>
+            </span>
+            <span class="menu-btn__label">Solishtirish</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Solishtirish: uploaded manifests vs Top / Bizda weights -->
+  <div class="screen" id="compareScreen" hidden>
+    <header class="screen__top">
+      <button type="button" class="theme-btn" id="compareBackBtn" aria-label="Orqaga">
+        <svg viewBox="0 0 24 24" class="ic"><path d="m14 6-6 6 6 6 1.4-1.4L10.8 12l4.6-4.6z"/></svg>
+      </button>
+      <span class="screen__title" id="compareTitle">Solishtirish</span>
+      <button type="button" class="theme-btn js-theme" id="compareThemeBtn" aria-label="Mavzu"></button>
+    </header>
+    <div class="screen__body">
+      <div class="compare">
+        <div class="compare-tabs" id="compareTabs" role="tablist" aria-label="Bo'lim">
+          <button type="button" role="tab" data-section="top" aria-selected="true">Top</button>
+          <button type="button" role="tab" data-section="bizda" aria-selected="false">Bizda qoladigan</button>
+        </div>
+        <button type="button" class="btn btn--primary" id="compareUpload">Excel yuklash</button>
+        <input type="file" id="compareInput" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden />
+        <p class="compare-note" id="compareNote" role="status" hidden></p>
+        <button type="button" class="btn btn--ghost" id="compareRetry" hidden>Qayta urinish</button>
+        <ul class="needed-list" id="compareFiles" aria-label="Yuklangan fayllar"></ul>
+        <p class="needed-empty" id="compareEmpty" hidden>Excel yuklang: I ustunidagi karobka kodi va J ustunidagi og'irlik shu bo'limdagi yozuvlar bilan solishtiriladi. Bir nechta faylni birdan tanlash mumkin.</p>
+        <div id="compareResult" hidden>
+          <dl class="compare-totals">
+            <div><dt>Excel</dt><dd id="compareExcelTotal"></dd></div>
+            <div><dt>Hisobot</dt><dd id="compareOursTotal"></dd></div>
+            <div><dt>Farq</dt><dd id="compareDiffTotal"></dd></div>
+          </dl>
+          <div class="compare-filter">
+            <button type="button" class="compare-chip" id="compareAll" aria-pressed="true">Hammasi</button>
+            <button type="button" class="compare-chip" id="compareDiff" aria-pressed="false">Farqlilar</button>
+          </div>
+          <table class="compare-table">
+            <thead><tr><th scope="col">Kod</th><th scope="col">Excel</th><th scope="col">Hisobot</th><th scope="col">Farq</th></tr></thead>
+            <tbody id="compareRows"></tbody>
+          </table>
+          <p class="needed-empty" id="compareNoDiff" hidden>Farq yo'q, hamma karobka teng.</p>
+          <p class="compare-sub" id="compareHint"></p>
         </div>
       </div>
     </div>
@@ -1138,6 +1188,6 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=archiveyears1"></script>
+  <script src="/js/app.js?v=compare1"></script>
 </body>
 </html>

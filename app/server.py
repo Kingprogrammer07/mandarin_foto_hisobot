@@ -7,6 +7,8 @@ Auth model:
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json as _json
 import logging
 import math
@@ -14,7 +16,7 @@ import time
 from contextlib import asynccontextmanager
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -33,7 +35,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import archive_years, config, db, excel_export, images, monthly_export, outbox, passkeys, queue, storage
+from . import archive_years, compare, config, db, excel_export, images, monthly_export, outbox, passkeys, queue, storage
 from .security import (
     InitDataError,
     authenticate_admin,
@@ -651,6 +653,72 @@ async def api_needed_boxes_delete(request: Request, report_id: int, box_id: int)
         raise HTTPException(status_code=404, detail="Karobka topilmadi")
     log.info("needed box %s deleted by %s [r%s]", box_id, identity, rid)
     return {"ok": True, "boxes": await db.list_needed_boxes(rid)}
+
+
+# ---------------------------------------------------------------------------
+# Solishtirish — uploaded box manifests vs recorded Top / Bizda weights
+# ---------------------------------------------------------------------------
+def _compare_section(section: str) -> str:
+    if section not in compare.SECTIONS:
+        raise HTTPException(status_code=400, detail="bo'lim noto'g'ri")
+    return section
+
+
+@app.get("/api/reports/{report_id}/compare")
+async def api_compare(request: Request, report_id: int, section: str = ""):
+    _auth_or_403(request, state_changing=False)
+    rid = await _require_report(report_id)
+    return await compare.compare(rid, _compare_section(section))
+
+
+@app.post("/api/reports/{report_id}/compare")
+async def api_compare_upload(
+    request: Request,
+    report_id: int,
+    init_data: str = Form(""),
+    section: str = Form(""),
+    file: UploadFile = File(...),
+):
+    if not _rate_ok(f"compare:{_client_ip(request)}", limit=60, window=60):
+        raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
+    identity = _auth_or_403(request, init_data)
+    rid = await _require_report(report_id)
+    section = _compare_section(section)
+    name = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()[:200]
+    if not name.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Faqat .xlsx fayl yuklang")
+    content = await file.read(compare.MAX_FILE_BYTES + 1)
+    if len(content) > compare.MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Fayl 10 MB dan oshmasin")
+    try:
+        # parsing is CPU-bound: keep it off the event loop the bot shares
+        boxes, skipped = await asyncio.to_thread(compare.parse_boxes, content)
+    except compare.BadFile as exc:
+        log.info("compare file rejected [r%s]: %s", rid, exc)
+        raise HTTPException(status_code=400, detail=str(exc))
+    try:
+        await db.add_compare_file(
+            rid, section, name, hashlib.sha256(content).hexdigest(), boxes, compare.MAX_FILES)
+    except db.DuplicateCompareFile:
+        raise HTTPException(status_code=409, detail="Bu fayl allaqachon yuklangan")
+    except db.CompareFileLimit:
+        raise HTTPException(status_code=409, detail=f"Ko'pi bilan {compare.MAX_FILES} ta fayl yuklanadi")
+    log.info("compare file by %s [r%s %s]: %d boxes, %d skipped", identity, rid, section, len(boxes), skipped)
+    return {"ok": True, "skipped": skipped, "compare": await compare.compare(rid, section)}
+
+
+@app.delete("/api/reports/{report_id}/compare/{file_id}")
+async def api_compare_delete(request: Request, report_id: int, file_id: int):
+    if not _rate_ok(f"compare:{_client_ip(request)}", limit=60, window=60):
+        raise HTTPException(status_code=429, detail="Juda ko'p urinish. Birozdan keyin urinib ko'ring.")
+    identity = _auth_or_403(request, state_changing=True)
+    rid = await _require_report(report_id)
+    try:
+        section = await db.delete_compare_file(rid, file_id)
+    except db.CompareFileNotFound:
+        raise HTTPException(status_code=404, detail="Fayl topilmadi")
+    log.info("compare file %s deleted by %s [r%s]", file_id, identity, rid)
+    return {"ok": True, "compare": await compare.compare(rid, section)}
 
 
 @app.get("/api/types")
